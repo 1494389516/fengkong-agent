@@ -51,3 +51,24 @@ def route_query(query):
         "execute_allowed": False,
         "interpretation": "Advisory read routing only; capabilities remain server-owned.",
     }
+
+
+PLANE_TO_PACK = {
+    "event_store": "investigate",
+    "knowledge_rag": "investigate",
+    "risk_graph": "graph",
+    "rule_engine": "strategy",
+}
+
+
+def suggest_pack(query):
+    """Map an advisory read route to the minimal tool pack for a new case.
+
+    Purely narrows the model's tool-schema sending surface; never grants
+    capabilities beyond the server-owned scope.
+    """
+    route = route_query(query)
+    return {
+        "pack": PLANE_TO_PACK.get(route["primary"], "investigate"),
+        "route": route,
+    }

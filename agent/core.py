@@ -114,6 +114,14 @@ class Agent:
         from .versioning import snapshot as _ver_snapshot
         # 默认 analyst:日常 Copilot 不把治理/Job/实验 schema 随行
         self.tool_pack = _packs.env_default()
+        # 可选自适应工具路由(FK_AUTO_ROUTE=1):新案例首轮按 route_query 选最小子包,
+        # 案例内锁定以保护前缀缓存;显式 FK_TOOL_PACK 或 set_pack 始终优先。
+        self._auto_route = (
+            os.environ.get("FK_AUTO_ROUTE") == "1"
+            and not os.environ.get(_packs.PACK_ENV)
+        )
+        self._case_routed_pack: Optional[str] = None
+        self._last_route: Optional[Dict[str, Any]] = None
         self._versions = _ver_snapshot()
 
     # ③ 案例隔离:清空对话历史只留 system,让下一个案例在干净上下文里跑。
@@ -123,6 +131,8 @@ class Agent:
         self._asks_since_ckpt = 0
         self._case_tokens = 0
         self._case_id = uuid.uuid4().hex
+        self._case_routed_pack = None
+        self._last_route = None
         from . import governance
         self._trajectory = {"run_id":self._case_id, "trust":[], "tools":[]}
         if getattr(self, "_privacy", False):
@@ -135,9 +145,35 @@ class Agent:
         name = _packs.normalize(pack)
         info = {"pack": name, "tool_count": len(_packs.tool_names(name))}
         self.tool_pack = info["pack"]
+        self._auto_route = False
         self._versions = _ver_snapshot()
         self.reset()
         return info
+
+    def _effective_pack(self) -> str:
+        return getattr(self, "_case_routed_pack", None) or getattr(self, "tool_pack", "analyst")
+
+    def _resolve_case_pack(self, user_input: str, on_notice=None) -> str:
+        """新案例首轮按 route_query 选择最小工具包并锁定,同案例内复用以保前缀缓存。"""
+        routed = getattr(self, "_case_routed_pack", None)
+        if routed:
+            return routed
+        base_pack = getattr(self, "tool_pack", "analyst")
+        if not getattr(self, "_auto_route", False) or len(self.messages) > 1:
+            return base_pack
+        if not isinstance(user_input, str) or not user_input.strip():
+            return base_pack
+        from .rag.router import suggest_pack
+        try:
+            suggestion = suggest_pack(user_input[:2000])
+        except ValueError:
+            return base_pack
+        self._case_routed_pack = suggestion["pack"]
+        self._last_route = suggestion["route"]
+        if on_notice:
+            on_notice("自适应路由: %s -> pack=%s (案例内锁定)" % (
+                suggestion["route"]["primary"], self._case_routed_pack))
+        return self._case_routed_pack
 
     def cache_hit_rate(self) -> float:
         s = self.session_usage
@@ -370,7 +406,11 @@ class Agent:
                 raise PermissionError("missing or expired request scope identity")
         identity = (scope.principal, scope.tenant, scope.dataset,
                     tuple(sorted(scope.capabilities)), scope.expires_at) if scope else None
-        with _cap_mod.request_scope(scope, user_input), request_pack(getattr(self, "tool_pack", "analyst")):
+        if getattr(self, "_scope_identity", None) != identity:
+            self.reset()
+        self._scope_identity = identity
+        active_pack = self._resolve_case_pack(user_input, on_notice=on_notice)
+        with _cap_mod.request_scope(scope, user_input), request_pack(active_pack):
             if scope is not None:
                 from .tools.datasource import data_dir
                 try:
@@ -379,9 +419,6 @@ class Agent:
                     self.reset()
                     self._scope_identity = None
                     raise
-            if getattr(self, "_scope_identity", None) != identity:
-                self.reset()
-            self._scope_identity = identity
             ask_state.begin_ask()
             try:
                 from . import governance
@@ -417,7 +454,7 @@ class Agent:
             _llm_t0 = time.monotonic()
             from .tools.capability import investigation_state
             task = investigation_state()
-            request_tools = tools.schemas(strict=self.strict_mode, pack=getattr(self, "tool_pack", "full"))
+            request_tools = tools.schemas(strict=self.strict_mode, pack=self._effective_pack())
             estimate, max_output = self._case_request_limit(
                 self.messages, request_tools, MAX_RESPONSE_TOKENS)
             extra = {"max_tokens": max_output}
