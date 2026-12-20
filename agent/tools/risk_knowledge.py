@@ -37,7 +37,7 @@ def search_risk_knowledge(query, platform='', detector_ids=None, sdk_version='',
             raise PermissionError('legacy task lacks knowledge snapshot; reissue task')
         as_of = datetime.fromtimestamp(snapshot['as_of'], timezone.utc).isoformat()
         extra = {'exclude_case_id': snapshot['case_id'],
-                 'expected_digest': snapshot['knowledge_index_digest']}
+                 'expected_digest': snapshot['knowledge_index_digest'], 'allow_archive': True}
     # A missing provider configuration must not disable the offline knowledge tool.
     warnings = []
     try:
@@ -100,6 +100,7 @@ def search_risk_knowledge(query, platform='', detector_ids=None, sdk_version='',
       '任务中只能查询绑定事件。SDK签名证明来源，不证明真人。',
       {'type': 'object', 'properties': {'event_id': {'type': 'string'}}, 'required': ['event_id']})
 def get_event_evidence(event_id):
+    from ..storage import online_available, online_reader, table_names
     if not isinstance(event_id, str) or not event_id or len(event_id) > 256:
         raise ValueError('invalid event_id')
     from agent.tenancy import current_context
@@ -107,6 +108,15 @@ def get_event_evidence(event_id):
     ctx = current_context()
     path = data_dir() / 'online.sqlite3'
     if state:
+        frozen = state['snapshot'].get('event_evidence')
+        if frozen is not None:
+            import copy
+            if frozen['event_id'] != event_id:
+                raise PermissionError('event outside investigation snapshot')
+            result = copy.deepcopy(frozen)
+            from agent.rag.workflow import record_event_evidence
+            result['evidence_registry'] = record_event_evidence(state, result)
+            return result
         record = state['snapshot']['decision']
         expected = record.get('business_event_id') or record['event'].get('event_id')
         if event_id != expected:
@@ -114,9 +124,9 @@ def get_event_evidence(event_id):
     else:
         if ctx is None:
             raise PermissionError('authenticated tenant/app context required')
-        if not path.exists():
+        if not online_available():
             return {'status': 'not_found', 'event_id': event_id}
-        with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
+        with closing(online_reader()) as db:
             row = db.execute('SELECT record FROM decisions WHERE tenant=? AND app=? AND event_id=?',
                              (ctx.tenant, ctx.app, event_id)).fetchone()
         if not row:
@@ -125,14 +135,19 @@ def get_event_evidence(event_id):
     event = record['event']
     observations, missing = [], []
     refs = event.get('evidence_refs', [])
-    if refs and ctx and path.exists():
-        with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
-            exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='evidence'").fetchone()
+    if refs and ctx and online_available():
+        with closing(online_reader()) as db:
+            exists = 'evidence' in table_names(db)
             for ref in refs[:10]:
                 row = db.execute('SELECT observation,received_at FROM evidence WHERE evidence_id=? AND tenant=? AND app=?',
                                  (ref, ctx.tenant, ctx.app)).fetchone() if exists else None
                 if row and (not state or row[1] <= state['snapshot']['as_of']):
-                    observations.append(json.loads(row[0]))
+                    observation = json.loads(row[0])
+                    from agent.sdk_signal_evidence import legacy_projection
+                    projection = observation.setdefault('sdk_signal_evidence', legacy_projection())
+                    for signal in projection.get('signals', []):
+                        signal['ref'] = 'sdk:' + ref + ':signal:' + str(signal['signal_index'])
+                    observations.append(observation)
                 else:
                     missing.append(ref)
     else:
@@ -144,7 +159,7 @@ def get_event_evidence(event_id):
                  'model_score', 'combine_score', 'evaluated_at', 'degraded') if k in record},
             'sdk_observations': observations, 'missing_evidence_refs': missing,
             'omitted_evidence_count': max(0, len(refs) - 10),
-            'limitations': ['SDK observations describe provenance and hardware; raw detection payload is not decoded by this tool.',
+            'limitations': ['SDK signals are bounded client-reported measurements, not server-verified detections. Missing, empty, partial or unavailable signals never establish a clean device. Raw evidence text is withheld.',
                             'Recorded decisions and client measurements are not confirmed fraud labels.']}
     if state:
         from agent.rag.workflow import record_event_evidence

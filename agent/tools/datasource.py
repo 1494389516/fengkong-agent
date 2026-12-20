@@ -57,6 +57,12 @@ def event_snapshot_identity():
     snapshot = _event_snapshot.get()
     if snapshot is not None:
         return snapshot[0]
+    from ..storage import postgres, namespace
+    if postgres():
+        # Filesystem mtimes cannot invalidate a remote database. Until a durable
+        # event revision is part of the API, bypass the process-local cache.
+        import uuid
+        return ('postgres', namespace(), uuid.uuid4().hex)
     path = data_dir() / "online.sqlite3"
     if not path.exists():
         return None
@@ -116,7 +122,41 @@ def data_dir() -> Path:
     return path
 
 
+def _agent_root(variable: str) -> Path:
+    """Operator-owned root, partitioned by authenticated evidence domain.
+
+    Default keeps local development data compatible. Production deployments
+    must set distinct roots outside the authoritative evidence/release volumes.
+    """
+    import hashlib
+    base = data_dir()
+    override = os.environ.get(variable)
+    if not override:
+        if os.environ.get("FK_ENV") == "production":
+            raise ValueError(variable + " must be provisioned in production")
+        return base
+    root = Path(override).resolve()
+    if root == base or base in root.parents or root in base.parents:
+        raise ValueError(variable + " overlaps the evidence store")
+    release = os.environ.get("FK_RUNTIME_BUNDLE_DIR")
+    if release:
+        protected = Path(release).resolve()
+        if root == protected or protected in root.parents or root in protected.parents:
+            raise ValueError(variable + " overlaps the release store")
+    return root / hashlib.sha256(str(base).encode()).hexdigest()
+
+
+def agent_state_dir() -> Path:
+    return _agent_root("FK_AGENT_STATE_ROOT")
+
+
+def agent_audit_dir() -> Path:
+    return _agent_root("FK_AGENT_AUDIT_ROOT")
+
+
 def output_dir():
+    if os.environ.get("FK_AGENT_STATE_ROOT"):
+        return agent_state_dir() / "out"
     from agent.tenancy import current_context
     import sys
     capability = sys.modules.get("agent.tools.capability")
@@ -125,6 +165,18 @@ def output_dir():
 
 
 def _load_json(path: Path):
+    import copy
+    import sys
+    capability = sys.modules.get("agent.tools.capability")
+    task = capability.investigation_state() if capability and hasattr(capability, "investigation_state") else None
+    if task and 'dependency_files' in task['snapshot'] and path.parent == data_dir():
+        files = task['snapshot']['dependency_files']
+        if path.name in files:
+            if files[path.name] is None:
+                raise FileNotFoundError(path)
+            from ..resource_budget import read_value
+            read_value(files[path.name])
+            return copy.deepcopy(files[path.name])
     with _cache_lock:
         try:
             mtime = path.stat().st_mtime_ns
@@ -240,6 +292,7 @@ def append_jsonl(path: Path, rec: Any) -> None:
 
 
 def load_events(*, limit=None, as_of_ts=None, window_seconds=None) -> List[Dict]:
+    from ..storage import online_available, online_reader
     if _account_reader.get() is not None:
         from ..compute_budget import ComputeBudgetExceeded
         raise ComputeBudgetExceeded('unplanned_online_history_read')
@@ -248,10 +301,12 @@ def load_events(*, limit=None, as_of_ts=None, window_seconds=None) -> List[Dict]
     snapshot = _event_snapshot.get()
     if snapshot is not None:
         rows = snapshot[1]
-    elif (data_dir()/"online.sqlite3").exists():
+        from ..resource_budget import read_rows
+        read_rows(rows)
+    elif online_available():
         import sqlite3
         from agent.tenancy import current_context
-        db=sqlite3.connect("file:"+str(data_dir()/"online.sqlite3")+"?mode=ro",uri=True)
+        db=online_reader()
         try:
             where=[];params=[]
             ctx=current_context()
@@ -262,7 +317,7 @@ def load_events(*, limit=None, as_of_ts=None, window_seconds=None) -> List[Dict]
                 if window_seconds is not None:
                     where.append("occurred_at>=?");params.append(as_of_ts-window_seconds)
             from ..compute_budget import sql_body_expression
-            query="SELECT " + sql_body_expression() + " FROM events"+(" WHERE "+" AND ".join(where) if where else "")+" ORDER BY occurred_at,event_id"
+            query="SELECT " + sql_body_expression(db) + " FROM events"+(" WHERE "+" AND ".join(where) if where else "")+" ORDER BY occurred_at,event_id"
             if limit is not None:
                 query+=" LIMIT ?";params.append(limit)
             from ..compute_budget import bounded_history, sql_budget

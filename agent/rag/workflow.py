@@ -27,9 +27,9 @@ def begin_search(state, arguments):
         raise ValueError('invalid knowledge search attempt reason')
     query = arguments.get('query')
     normalized = re.sub(r'\s+', ' ', query.strip()).casefold() if isinstance(query, str) else ''
-    signature = (normalized, arguments.get('platform', ''),
-                 tuple(sorted(arguments.get('detector_ids') or [])),
-                 arguments.get('sdk_version', ''))
+    signature = [normalized, arguments.get('platform', ''),
+                 sorted(arguments.get('detector_ids') or []),
+                 arguments.get('sdk_version', '')]
     history = state.setdefault('retrieval_trace', [])
     used = sum(row.get('status') != 'rejected_duplicate' for row in history)
     if any(row.get('signature') == signature for row in history):
@@ -76,6 +76,10 @@ def record_event_evidence(state, result):
     for observation in result.get('sdk_observations', []):
         if isinstance(observation, dict) and isinstance(observation.get('evidence_id'), str):
             registry['sdk:' + observation['evidence_id']] = {'kind': 'sdk_observation'}
+            for signal in observation.get('sdk_signal_evidence', {}).get('signals', []):
+                ref = signal.get('ref')
+                if isinstance(ref, str):
+                    registry[ref] = {'kind': 'sdk_signal', 'trust': 'client_reported'}
     state['event_evidence_loaded'] = True
     state['event_evidence_registry'] = registry
     return [{'ref': ref, **metadata} for ref, metadata in registry.items()]

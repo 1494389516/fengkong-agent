@@ -148,15 +148,24 @@ def dispatch(name: str, arguments: Dict[str, Any], *, projection: bool = True) -
     通道与未知工具拒绝并写 security audit,execute 级调用留痕。"""
     ensure_loaded()
     from . import capability  # 惰性:capability 注册工具时依赖本模块
-    denied = capability.enforce(name, name in _REGISTRY)
+    from .. import governance
+    denied = governance.authorize(name, arguments, name in _REGISTRY)
     if denied:
+        governance.record_failure(name, arguments, "authorization_denied")
         return {"error": denied}
     from . import packs as _packs
     if not _packs.allows(name):
+        governance.record_failure(name, arguments, "tool_pack_denied")
         return {"error": "tool pack denied: %s 不在当前工具包 %s 中(CLI /pack 切换)"
                 % (name, _packs.current())}
     try:
+        from ..tool_contracts import validate_arguments
+        validate_arguments(_REGISTRY[name]['parameters'], arguments)
         arguments = capability.constrain_investigation_tool(name, arguments)
+        validate_arguments(_REGISTRY[name]['parameters'], arguments)
+        effective_decision=governance.decide(name,arguments,True)
+        if effective_decision.outcome!='allow':raise PermissionError(effective_decision.reason_code)
+        governance.record_effective_arguments(name, arguments)
         from . import ask_state
         def _invoke():
             if name == "account_profile":
@@ -168,7 +177,11 @@ def dispatch(name: str, arguments: Dict[str, Any], *, projection: bool = True) -
         # JSON 登记簿普遍采用读-改-原子覆盖。单有 atomic_write 只能防半截文件，
         # 不能防两个进程同时从旧版本出发后互相覆盖；所有写工具在整个调用周期
         # 持有同一把跨进程锁，人工审批也使用同一把锁。
-        if capability.level_of(name) in ("propose", "execute"):
+        from ..tool_provenance import ARTIFACT_TOOLS
+        if name in ARTIFACT_TOOLS:
+            from ..tool_provenance import artifact_lock
+            with artifact_lock():result=_invoke()
+        elif capability.level_of(name) in ("propose", "execute"):
             from .datasource import state_write_lock
             with state_write_lock():
                 # 进程若在人工审批中途崩溃，任何后续写工具都必须先恢复，
@@ -178,12 +191,24 @@ def dispatch(name: str, arguments: Dict[str, Any], *, projection: bool = True) -
                 result = _invoke()
         else:
             result = _invoke()
+        from ..resource_budget import consume, json_bytes
+        consume(output_bytes=json_bytes(result))
+        governance.record_result(name, arguments, result)
         if not projection:
             return result
-        result = _cap(result)
+        if name in ('get_event_evidence', 'search_risk_knowledge'):
+            from ..tool_contracts import evidence_view
+            result = evidence_view(result)
+        else:
+            result = _cap(result)
         ask_state.note_tool_result(name, result)
         return ask_state.attach_speak(result)
     except Exception as e:  # noqa: BLE001
+        governance.record_failure(name, arguments, type(e).__name__)
+        from ..run_ledger import propagate_runtime_failure
+        propagate_runtime_failure(e)
+        from ..resource_budget import ResourceBudgetExceeded
+        if isinstance(e, ResourceBudgetExceeded):raise
         return {"error": "%s: %s" % (type(e).__name__, e)}
 
 

@@ -77,20 +77,11 @@ def _admitted_files(directory):
         raise ValueError('knowledge corpus differs from admission manifest: '
                          f'extra={extra[:5]} missing={missing[:5]}')
     for relative, expected_sha in approved.items():
-        if not isinstance(expected_sha, str):
+        if not isinstance(expected_sha, str) or not re.fullmatch(r'[0-9a-f]{40}', expected_sha):
             raise ValueError('invalid admitted blob sha: ' + relative)
         raw = discovered[relative].read_bytes()
-        if re.fullmatch(r'sha256:[0-9a-f]{64}', expected_sha):
-            if ('sha256:' + hashlib.sha256(raw).hexdigest()) != expected_sha:
-                raise ValueError('knowledge document changed without admission review: ' + relative)
-        elif re.fullmatch(r'[0-9a-f]{64}', expected_sha):
-            if hashlib.sha256(raw).hexdigest() != expected_sha:
-                raise ValueError('knowledge document changed without admission review: ' + relative)
-        elif re.fullmatch(r'[0-9a-f]{40}', expected_sha):
-            if _git_blob_sha(raw) != expected_sha:
-                raise ValueError('knowledge document changed without admission review: ' + relative)
-        else:
-            raise ValueError('invalid admitted blob sha: ' + relative)
+        if _git_blob_sha(raw) != expected_sha:
+            raise ValueError('knowledge document changed without admission review: ' + relative)
     return [discovered[name] for name in sorted(discovered)]
 
 
@@ -161,39 +152,33 @@ def index_path():
 def index_metadata():
     """Read only the generation at task creation, without loading corpus text."""
     path = index_path()
-    if not path.exists():
+    from ..storage import postgres
+    if not postgres() and not path.exists():
         return {}
-    with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
+    with closing(_index_connect(readonly=True)) as db:
         return dict(db.execute('SELECT key,value FROM metadata'))
-
-
-import threading as _threading
-
-_INDEX_CACHE_LOCK = _threading.Lock()
-# resolved_path -> (stat_sig, meta_dict, rows_list)
-_INDEX_CACHE = {}
 
 
 def read_index():
     path = index_path()
-    if not path.exists():
+    from ..storage import postgres
+    if not postgres() and not path.exists():
         return {}, []
-    resolved = str(path.resolve())
-    st = path.stat()
-    sig = (st.st_ino, st.st_mtime_ns, st.st_size)
-    with _INDEX_CACHE_LOCK:
-        cached = _INDEX_CACHE.get(resolved)
-        if cached is not None and cached[0] == sig:
-            return dict(cached[1]), [dict(r) for r in cached[2]]
-    with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
+    with closing(_index_connect(readonly=True)) as db:
         # One read transaction keeps metadata and chunks from the same generation.
-        db.execute('BEGIN')
+        db.execute('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY' if postgres(db) else 'BEGIN')
         meta = dict(db.execute('SELECT key,value FROM metadata'))
-        rows = [json.loads(r[0]) for r in db.execute('SELECT body FROM chunks ORDER BY chunk_id LIMIT ?', (MAX_CHUNKS + 1,))]
+        from agent.resource_budget import consume
+        rows=[]
+        size='octet_length(body)' if postgres(db) else 'length(CAST(body AS BLOB))'
+        cursor=db.execute('SELECT CASE WHEN '+size+'<=1048576 THEN body ELSE NULL END '
+                          'FROM chunks ORDER BY chunk_id LIMIT ?', (MAX_CHUNKS + 1,))
+        while batch:=cursor.fetchmany(32):
+            if any(r[0] is None for r in batch):raise ValueError('knowledge row exceeds byte limit')
+            consume(knowledge_rows=len(batch),input_bytes=sum(len(r[0].encode()) for r in batch))
+            rows.extend(json.loads(r[0]) for r in batch)
     if len(rows) > MAX_CHUNKS:
         raise ValueError('index exceeds small-corpus budget')
-    with _INDEX_CACHE_LOCK:
-        _INDEX_CACHE[resolved] = (sig, dict(meta), [dict(r) for r in rows])
     return meta, rows
 
 
@@ -225,15 +210,54 @@ def ingest(directory, embedder=None):
         generation = digest({'chunks': chunks, 'embedding_model': model})
         meta = {'index_digest': generation, 'embedding_model': model,
                 'indexed_at': datetime.now(timezone.utc).isoformat()}
-        with closing(sqlite3.connect(path)) as db, db:
-            db.execute('CREATE TABLE IF NOT EXISTS metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL)')
-            db.execute('CREATE TABLE IF NOT EXISTS chunks(chunk_id TEXT PRIMARY KEY,body TEXT NOT NULL)')
-            db.execute('DELETE FROM chunks')
-            db.execute('DELETE FROM metadata')
-            db.executemany('INSERT INTO chunks VALUES(?,?)', [(r['chunk_id'], canonical(r)) for r in chunks])
-            db.executemany('INSERT INTO metadata VALUES(?,?)', list(meta.items()))
+        from agent.tools.datasource import atomic_write_json
+        archive=path.parent/'knowledge_archive'/(generation+'.json')
+        if not archive.exists():
+            atomic_write_json(archive,{'metadata':meta,'chunks':chunks})
+        else:
+            archived_index(generation)
+        from ..storage import postgres, begin_write
+        with closing(_index_connect()) as db:
+            try:
+                if not postgres(db):
+                    db.execute('CREATE TABLE IF NOT EXISTS metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL)')
+                    db.execute('CREATE TABLE IF NOT EXISTS chunks(chunk_id TEXT PRIMARY KEY,body TEXT NOT NULL)')
+                begin_write(db)
+                db.execute('DELETE FROM chunks')
+                db.execute('DELETE FROM metadata')
+                db.executemany('INSERT INTO chunks VALUES(?,?)', [(r['chunk_id'], canonical(r)) for r in chunks])
+                db.executemany('INSERT INTO metadata VALUES(?,?)', list(meta.items()))
+                db.commit()
+            except BaseException:
+                db.rollback()
+                raise
     return {'chunks': len(chunks), 'index_digest': generation, 'embedded_new': len(fresh),
             'mode': 'hybrid' if embedder else 'bm25'}
+
+
+def _index_connect(*, readonly=False):
+    from ..storage import postgres, connect
+    if postgres():
+        return connect('knowledge',readonly=readonly)
+    path=index_path()
+    return sqlite3.connect(path.as_uri()+'?mode=ro',uri=True) if readonly else sqlite3.connect(path)
+
+
+def archived_index(expected_digest):
+    if not isinstance(expected_digest,str) or not re.fullmatch(r'[0-9a-f]{64}',expected_digest):
+        raise ValueError('invalid archived knowledge digest')
+    path=index_path().parent/'knowledge_archive'/(expected_digest+'.json')
+    if path.stat().st_size>64*1024*1024:raise ValueError('archive exceeds byte budget')
+    from agent.resource_budget import consume
+    with path.open('rb') as handle:raw=handle.read(64*1024*1024+1)
+    if len(raw)>64*1024*1024:raise ValueError('archive exceeds byte budget')
+    consume(input_bytes=len(raw))
+    value=json.loads(raw)
+    meta,rows=value['metadata'],value['chunks']
+    consume(knowledge_rows=len(rows))
+    if len(rows)>MAX_CHUNKS or digest({'chunks':rows,'embedding_model':meta['embedding_model']})!=expected_digest:
+        raise ValueError('archived knowledge contents changed')
+    return meta,rows
 
 
 def embedding_text(row):
@@ -279,7 +303,7 @@ def bm25(query, rows):
 
 def search(query, *, platform='', detector_ids=None, sdk_version='', as_of='', top_k=5,
            exclude_case_id='', expected_digest=None, embedder=None, reranker=None,
-           public_only=False):
+           public_only=False, allow_archive=False):
     if not isinstance(query, str) or not query.strip() or len(query) > 2000:
         raise ValueError('query must contain 1..2000 characters')
     if type(top_k) is not int or not 1 <= top_k <= 10:
@@ -290,9 +314,20 @@ def search(query, *, platform='', detector_ids=None, sdk_version='', as_of='', t
         raise ValueError('invalid detector_ids')
     requested_version = version(sdk_version) if sdk_version else None
     anchor = timestamp(as_of) if as_of else datetime.now(timezone.utc).timestamp()
-    meta, rows = read_index()
+    # A pinned archive must not pay for scanning an unrelated live generation.
+    meta=index_metadata()
+    if allow_archive and expected_digest and meta.get('index_digest','')!=expected_digest:
+        meta,rows=archived_index(expected_digest)
+    else:
+        meta,rows=read_index()
     if expected_digest is not None and meta.get('index_digest', '') != expected_digest:
-        raise ValueError('knowledge index changed; reissue investigation with a new snapshot')
+        if allow_archive and expected_digest:
+            try:
+                meta,rows=archived_index(expected_digest)
+            except FileNotFoundError as exc:
+                raise ValueError('knowledge index changed and archived generation is unavailable') from exc
+        else:
+            raise ValueError('knowledge index changed; reissue investigation with a new snapshot')
     eligible = []
     for row in rows:
         if public_only and row.get('export_policy') != 'public_reference':
@@ -336,7 +371,9 @@ def search(query, *, platform='', detector_ids=None, sdk_version='', as_of='', t
             for rank, (i, _) in enumerate(semantic[:50], 1):
                 fused[i] = fused.get(i, 0) + 1 / (60 + rank)
             modes.append('vector')
-        except Exception:
+        except Exception as exc:
+            from agent.run_ledger import propagate_runtime_failure
+            propagate_runtime_failure(exc)
             warning = 'embedding unavailable or invalid; lexical retrieval only'
     elif embedder:
         warning = 'embedding model/index mismatch or empty corpus; lexical retrieval only'
@@ -356,6 +393,8 @@ def search(query, *, platform='', detector_ids=None, sdk_version='', as_of='', t
         try:
             pool = reranked[:20]
             passages = [embedding_text(eligible[i]) for i, _, _ in pool]
+            from agent.resource_budget import consume
+            consume(rerank_pairs=len(passages))
             ce_scores = reranker.score(query, passages)
             if len(ce_scores) != len(pool):
                 raise ValueError('cross-encoder score count mismatch')
@@ -373,7 +412,9 @@ def search(query, *, platform='', detector_ids=None, sdk_version='', as_of='', t
             final = sorted(combined,
                            key=lambda item: (-item[1], eligible[item[0]]['chunk_id']))
             modes.append('cross_encoder')
-        except Exception:
+        except Exception as exc:
+            from agent.run_ledger import propagate_runtime_failure
+            propagate_runtime_failure(exc)
             warning = (warning + '; ' if warning else '') + (
                 'cross-encoder unavailable or invalid; deterministic reranker only')
     hits = []

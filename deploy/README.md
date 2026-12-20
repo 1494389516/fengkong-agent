@@ -1,6 +1,13 @@
 # Isolated release and runtime deployment
 
-This compose example runs five independently permissioned processes. It does not provision production secrets or claim live KMS validation. Host bind mounts are the security boundary; directory ownership must be provisioned by an operator.
+# PostgreSQL production backend
+
+The production Compose stack now requires separately provisioned PostgreSQL
+service credentials and an offline schema migration. Follow
+[POSTGRES.md](POSTGRES.md) before starting this stack or migrating existing data.
+The mounted artifact/approval boundaries described below still apply.
+
+This Compose stack separates ingress, decision, graph, investigation, review and release processes. It does not provision production secrets or claim live KMS validation. PostgreSQL roles and host bind mounts enforce storage boundaries; an operator must provision credentials and directory ownership.
 
 | Process | Writable | Read only | Never mounted |
 |---|---|---|---|
@@ -17,7 +24,7 @@ The investigator profile deliberately grants `read` on production data. Mutable 
 From the repository root:
 
 ```sh
-mkdir -p deploy/config deploy/secrets deploy/state/tenant deploy/state/collector-out deploy/state/runtime-out deploy/state/agent-out deploy/state/journal deploy/state/bundles
+mkdir -p deploy/config deploy/secrets deploy/state/tenant deploy/state/collector-out deploy/state/runtime-out deploy/state/agent-out deploy/state/agent-state deploy/state/agent-audit deploy/state/journal deploy/state/bundles
 ```
 
 Populate existing tenant data under `deploy/state/tenant`. Set ownership of writable state directories to UID/GID 10001. The runtime and Agent registries must be distinct files. `registry.example.json` and `credentials.example.json` intentionally contain invalid placeholders and already-expired expiry values; they cannot authorize anything. Provision random short-lived tokens via your identity/secrets service; store only SHA256(token) as registry keys. Do not put token values in git or command arguments.
@@ -85,3 +92,204 @@ With an authorized SDK bearer token, POST JSON to Collector port 8081:
 4. The authenticated business producer posts business events to runtime `/decisions` on port 8080 with report references. Its token never authorizes Collector operations.
 
 A valid MAC or App Attest key is evidence of the verified signing/attestation properties; neither establishes that a human performed the action. Real Apple-issued attestation, physical-device behavior, and end-to-end device delivery must still pass your device acceptance run. Local tests use generated cryptographic fixtures and do not claim real-device validation.
+
+## Agent storage and capacity contract
+
+Provision `FK_AGENT_STATE_ROOT=/agent-state` and `FK_AGENT_AUDIT_ROOT=/agent-audit`
+outside the evidence and signed release trees. Both are partitioned by the
+canonical registered dataset hash. Agent checkpoints and output use state;
+governance auditing and its chain lock use audit. Business mutation locks stay
+in the business store; this does not grant production write capability.
+
+Copy `compute-capacity.example.json` to `config/compute-capacity.json` and replace
+its illustrative values with the operator's capacity envelope. The controller
+mounts it read-only and validates it before reading requests. This configuration
+is an admission target, not measured performance evidence.
+
+## Asynchronous case projection
+
+Run the `case-projector` service with its own short-lived registry/token granting
+only `cases.project`, and the same tenant/app/data_dir binding. It reads the
+committed decision outbox from a read-only evidence mount and commits its cursor,
+deduplication receipt and cases in the Agent SQLite store. HTTP always reports
+`investigation_projection_status=pending`; it never waits for the projector.
+Runtime mounts Agent state read-only solely for authenticated case listing.
+Do not delete/recreate or truncate the online outbox; the cursor assumes its
+append-only row sequence. Use a migration before replacing an online database.
+
+## vNext investigation and review operations
+
+Provision `projector-auth.json` (`cases.project`), `investigator-auth.json`
+(`cases.run`, `cases.read`, and an explicit `tools` allowlist), and
+`reviewer-auth.json` (`cases.read`, `cases.review`) as separate identities.
+All bind the same tenant/app evidence domain. Do not give the investigator
+reviewer/release privileges. State directories must be owned by the deployment
+UID, not world-writable.
+
+For an installation with legacy cases in `online.sqlite3`, stop old investigation
+workers and run `python -m agent.migrate_investigations` with projector credentials
+and the new state-root configuration. It copies cases/tasks/receipts transactionally,
+rejects conflicts and preserves the source. No automatic source deletion occurs.
+Backup both stores before migration. Startup rejects an unmigrated legacy store.
+
+Start projection with `python -m agent.case_worker`. The output includes pending
+count and oldest pending age. A source outbox replacement/truncation fails closed.
+Run a task with `FK_INVESTIGATOR_TOKEN` supplied securely and:
+
+```
+python -m agent.investigation_worker --task-id TASK_ID
+```
+
+Attempts have a 30-second lease, a 10-second heartbeat, a maximum 300-second
+attempt deadline, three attempts and a 900-second retry horizon. All commits use
+the current token. Completed model/tool steps replay; an unfinished provider call
+requires review and is not automatically retried. For an explicitly authorized
+new inference on the same revision (new accounting and task ID):
+
+```
+python -m agent.investigation_worker --new-run-case CASE_ID --revision 2
+```
+
+This is a **new run**, not continuation of an ambiguous billed call. A legacy
+JSON CheckpointStore interrupt/resume is not a production authorization endpoint.
+The investigator never uses its completed JSON files as completion authority.
+
+`docker compose -f deploy/compose.yaml --profile investigate up -d case-review`
+serves the review workbench at `http://127.0.0.1:8090`. Use an independently
+provisioned short-lived reviewer credential. Remote deployments must put this
+behind authenticated TLS ingress. The workbench keeps the token in memory only,
+binds reviews to result digest/current revision and never writes gold labels or
+production strategy. Delayed label maturity is represented explicitly.
+
+For provenance export, use `python -m agent.strategy_artifacts` with an authorized
+`FK_PROPOSER_TOKEN` (`cases.read`, `cases.propose`) and JSON stdin containing
+`task_id`, `review_id`, `mining_ref` (existing local rule-mining path and SHA256),
+and `candidate_id`. The mining path must be under that domain's shadow artifacts.
+Transfer the resulting content-addressed chain to the controller as the bundle's
+`investigation_provenance`. Controller and publisher validate its bindings;
+existing validation, independent approval, canary, capacity and signature gates
+still apply. This does not compile arbitrary model code into executable policy.
+
+### Review conflicts, arbitration and training-label export
+
+Reviews of **all inference runs for the same case revision** participate in one
+review set. Conflicting verdicts block label export. `GET /api/case` exposes
+`review_state`, including `reviews_digest`, conflicts and any effective resolution.
+The workbench now offers arbitration when a conflict exists. Issue a separate,
+short-lived identity with `cases.read` and `cases.arbitrate`; the original
+investigator and participating reviewers cannot arbitrate their own case.
+
+`POST /api/arbitrations` accepts `task_id`, `result_digest`, `reviews_digest`,
+`verdict`, `note`, `matures_at`, and `request_id`. The service binds its decision
+to the exact review set and current revision. Any subsequent review invalidates
+that resolution. Review and arbitration records are append-only. Retrying the
+same request ID with the same content returns the original record; changed
+content is rejected.
+
+A separate `cases.labels.export` permission authorizes
+`POST /api/labels/export` with `{"as_of": <Unix timestamp>}`. The cutoff cannot
+be in the future. Only current revisions, mature labels and resolved review
+sets qualify. An unresolved or immature case blocks that entity, even if another
+case has an eligible label. Conflicting labels across cases also block export.
+
+For a versioned file suitable for an explicit downstream training input:
+
+```sh
+# Supply FK_LABEL_EXPORT_TOKEN through the deployment secret mechanism.
+python -m agent.review_labels --as-of 1791158400
+```
+
+This writes a content-addressed JSON dataset under Agent state. Consumers call
+`agent.case_review.training_labels(bundle, tenant, app)` to validate the digest,
+scope, maturity and per-row provenance before using its labels. This is an
+opt-in adapter: it does not overwrite `labels.json`, automatically retrain a
+model, or add human-review labels to an independent gold holdout. Content hashes
+detect changed exports; they do not authenticate files from an untrusted sender.
+
+Strategy artifact export now requires the effective mature uncontested review
+(or arbitration ID in `review_id`) for the current revision and the requested
+inference result. It rejects stale, superseded, disputed and immature reviews.
+
+### Persistent call budgets
+
+New cases pin `max_provider_calls=24` together with token, tool and knowledge
+search limits. Every attempted tool/provider step consumes a durable receipt;
+a completed-step replay consumes none. A read interrupted before commit charges
+again when retried, so a restart cannot reset its tool allowance. A changed
+budget contract, reservation component/ceiling or settlement is rejected.
+Legacy in-flight runs that already executed steps without resource receipts
+must use the explicit new-inference operation; their unknown prior resource
+usage cannot safely be reconstructed. Dollar pricing and cumulative database
+scan/graph/byte accounting remain separate from these call receipts.
+
+### Resource accounting and optional price ceilings
+
+New snapshots include cumulative limits for event rows inspected, knowledge rows
+loaded, JSON input/output bytes, graph nodes/edges constructed, reranker pairs,
+and provider request/response JSON bytes. Existing per-query and per-graph limits
+still apply. These receipts survive worker replacement; committed replay avoids
+performing and charging the work again. Counts represent **logical JSON work**,
+not physical SQLite pages, CPU cycles, HTTP headers or TLS traffic. Provider output
+bytes can only be checked once a response arrives; they are not a streaming
+transport-memory limit. Older immutable snapshots retain their existing contracts.
+
+Set `FK_INVESTIGATION_PRICING` on the **case projector** to a read-only operator
+configuration file. `deploy/investigation-pricing.example.json` describes the
+schema only; its numbers are **not actual provider prices** and are not enabled
+by default. With Compose, add the environment variable and a read-only mount of
+your reviewed file through a deployment override. Worker credentials do not
+need that file: the projector freezes the price contract in the snapshot.
+
+Prices are positive integer nano-USD per token (1 USD = 1,000,000,000 nano-USD).
+For each component, choose a conservative rate covering every permitted model,
+input/output token category and cache tier. Reservations check both token and
+price ceilings transactionally. Actual token usage releases unused reservation;
+missing usage retains a conservative estimate. `cost_ledger` explicitly labels
+these as operator price upper bounds, never verified invoices. Without a price
+contract it reports `unpriced`, not zero cost. Updating prices affects new
+snapshots; replay cannot swap the pinned price contract.
+
+Budget exhaustion, lost leases and ambiguous provider requests must reach the
+runtime even when an optional RAG evaluator/retriever normally falls back. A
+provider failure after request start is conservatively interrupted; no automatic
+retry assumes that the previous call was free. Failed tasks retain their token,
+resource and cost ledger summaries in the stored result.
+
+### Evidence-bound artifact authorization
+
+The trajectory now preserves bounded, scope-bound result/field digests. UGC
+fields remain `user_provided`; error results cannot provide authorizing fields.
+Audit envelopes include tool effect, input schema digest, effective argument hash,
+and any verified dependency digest.
+
+An authenticated **host integration**, not an Agent tool, can call
+`agent.tool_provenance.dispatch_authorized_artifact(context, tool, arguments,
+bindings, expires_at=...)`. It requires `artifacts.create`, an active
+`RequestScope` granting that tool, the existing explicit user intent, and an
+explicit isolated `FK_AGENT_STATE_ROOT`. `bindings` maps every argument JSON
+pointer to `{"ref": <trajectory evidence reference>, "path": <source pointer>}`.
+The source field must be server evidence with exactly the requested value.
+Obtain references from `governance.trajectory_snapshot()['evidence']`; do not
+accept client-supplied trust labels as references.
+
+Only the four existing regenerable chart tools support this exception to the
+run-wide untrusted-content block. Production mutations remain blocked. Grants
+expire, cannot cross principals/datasets/runs, and are invalid after changing an
+argument or its evidence. Dispatch checks the final constrained arguments again.
+The ordinary Agent/HTTP investigation path does not auto-mint these grants.
+Charts use an Agent-state lock and atomic, hashed-name PNG writes, without
+acquiring a write lock on the authoritative evidence volume.
+
+### Investigation plan v2 rollout
+
+The server preloads only bound event evidence, projects it through the existing
+privacy contract, and supplies it to the investigator. Graph and business reads
+are selected on demand. Completed tasks still replay their stored result.
+A partially executed v1 plan cannot resume as v2: its ledger input/version check
+rejects the change. Explicitly create a new inference run using
+`python -m agent.investigation_worker --new-run-case CASE_ID --revision REVISION`,
+then execute its returned task ID. This is a new inference, not replay.
+
+Historical memory distinguishes model suggestions from human review/arbitration.
+Only mature, uncontested labels visible at the snapshot cutoff are confirmed;
+review notes are not sent to the model. No historical label authorizes an action.

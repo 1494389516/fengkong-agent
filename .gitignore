@@ -41,3 +41,7 @@ content_guard/data/processed/
 content_guard/adapters/
 content_guard/outputs/
 content_guard/.venv/
+
+# Deployment secrets and mutable service state
+deploy/secrets/
+deploy/state/

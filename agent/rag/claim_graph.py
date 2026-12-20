@@ -8,7 +8,7 @@ actually registered during the investigation.
 
 def build_claim_evidence_graph(report, event_registry, knowledge_registry, support_audit=None):
     if not isinstance(report, dict):
-        return {"schema_version": 2, "nodes": [], "edges": [],
+        return {"schema_version": 1, "nodes": [], "edges": [],
                 "unresolved_refs": [], "status": "invalid_report"}
 
     event_registry = event_registry if isinstance(event_registry, dict) else {}
@@ -48,9 +48,12 @@ def build_claim_evidence_graph(report, event_registry, knowledge_registry, suppo
                 unresolved.append({"claim": claim_id, "ref": ref, "kind": "event"})
                 continue
             metadata = event_registry[ref]
-            add_node({"id": ref, "kind": metadata.get("kind", "event_evidence")})
-            edges.append({"from": claim_id, "to": ref, "relation": "cites",
-                          "verified_reference": True, "semantic_support": "not_evaluated"})
+            node = {"id": ref, "kind": metadata.get("kind", "event_evidence")}
+            if metadata.get("kind") == "sdk_signal":
+                node["trust"] = "client_reported"
+            add_node(node)
+            edges.append({"from": ref, "to": claim_id, "relation": "supports",
+                          "verified_reference": True})
 
         for citation in claim.get("knowledge_citations", []):
             if not (isinstance(citation, str) and citation.startswith("[K:")
@@ -71,11 +74,11 @@ def build_claim_evidence_graph(report, event_registry, knowledge_registry, suppo
                 "section": metadata.get("section", ""),
                 "content_hash": metadata.get("content_hash", ""),
             })
-            edges.append({"from": claim_id, "to": node_id, "relation": "cites",
-                          "verified_reference": True, "semantic_support": "not_evaluated"})
+            edges.append({"from": node_id, "to": claim_id, "relation": "supports",
+                          "verified_reference": True})
 
     return {
-        "schema_version": 2,
+        "schema_version": 1,
         "status": "unresolved_references" if unresolved else "ok",
         "nodes": nodes,
         "edges": edges,

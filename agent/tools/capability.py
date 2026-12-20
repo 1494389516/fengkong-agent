@@ -36,35 +36,18 @@ from .datasource import data_dir
 # 调查题主动 blacklist_add 曾把待审批队列按团伙数灌满,审批只挡生效不挡提案。
 _current_user_text: ContextVar[str] = ContextVar("fk_user_text", default="")
 
-_GRANTABLE_LEVELS = frozenset(("read", "simulate", "propose", "execute"))
-
-
 @dataclass(frozen=True)
 class RequestScope:
-    """Server-issued authorization, never populated from model tool arguments.
-
-    Supports both explicit tool-name grants (`capabilities`) and capability-level
-    grants (`levels`, restricted to read/simulate/propose/execute). For backward
-    compatibility with existing registries/callers that pass level names in
-    `capabilities`, grantable level names in `capabilities` are also recognized.
-    """
+    """Server-issued authorization, never populated from model tool arguments."""
     principal: str
     tenant: str
     dataset: str
     capabilities: tuple
     expires_at: float
-    levels: tuple = ()
 
     def permits(self, name):
-        if not (bool(self.principal and self.tenant and self.dataset)
-                and self.expires_at > time.time()):
-            return False
-        if name in self.capabilities:
-            return True
-        lvl = level_of(name)
-        if lvl in _GRANTABLE_LEVELS:
-            return lvl in self.levels or lvl in self.capabilities
-        return False
+        return (bool(self.principal and self.tenant and self.dataset)
+                and self.expires_at > time.time() and name in self.capabilities)
 
     def snapshot(self):
         return asdict(self)
@@ -285,15 +268,11 @@ def validate_registry(registry: Dict[str, Any]) -> None:
                            % ", ".join(missing_intent))
 
 
-def _security_audit_path() -> Path:
-    override = os.environ.get("FK_SECURITY_AUDIT_PATH")
-    return Path(override) if override else data_dir() / "security_audit.jsonl"
-
-
 def audit(kind: str, tool_name: str, level: str, reason: str) -> None:
     """security audit 追加一行(尽力而为:审计失败不能掀翻主流程)。"""
     try:
-        p = _security_audit_path()
+        from .datasource import agent_audit_dir
+        p = agent_audit_dir() / "security_audit.jsonl"
         p.parent.mkdir(parents=True, exist_ok=True)
         rec = {
             "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -378,7 +357,8 @@ def user_requests_execute(text: str, tool_name: str) -> bool:
 
 
 def _audit_records() -> list:
-    p = _security_audit_path()
+    from .datasource import agent_audit_dir
+    p = agent_audit_dir() / "security_audit.jsonl"
     if not p.exists():
         return []
     out = []
@@ -404,8 +384,7 @@ def _audit_records() -> list:
     parameters={"type": "object", "properties": {}},
 )
 def capability_registry():
-    from . import _REGISTRY as registry, ensure_loaded  # 直接引用注册表,避免工具名硬编码
-    ensure_loaded()
+    from . import _REGISTRY as registry  # 直接引用注册表,避免工具名硬编码
     # 按等级分组返回(而非全量 name->level 表):对 agent 更可读,
     # 也避免大字典被 ② 限幅截断后关键信息(propose/execute)丢失。
     by_level: Dict[str, list] = {"read": [], "simulate": [], "propose": [],
@@ -484,6 +463,8 @@ def constrain_investigation_tool(name, arguments):
     else:
         raise PermissionError('tool outside investigation contract')
     if name == 'graph_relations':
+        if snapshot.get('evidence_scope', {}).get('status') == 'partial':
+            raise PermissionError('partial graph snapshot; evidence_gap')
         from .datasource import load_events
         nodes = set()
         for event in load_events(as_of_ts=as_of):
