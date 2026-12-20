@@ -84,6 +84,7 @@ _cache: Dict[Path, Tuple[int, Any]] = {}
 _cache_lock = threading.RLock()
 _io_locks: Dict[str, threading.RLock] = {}
 _io_locks_guard = threading.Lock()
+_thread_file_locks = threading.local()
 
 
 def _path_lock(lock_path: Path) -> threading.RLock:
@@ -257,12 +258,30 @@ def file_lock(path: Path, *, mkdir: bool = True) -> Iterator[None]:
     if mkdir:
         path.parent.mkdir(parents=True, exist_ok=True)
     lock_path = path.parent / (path.name + ".lock")
+    key = str(lock_path.resolve())
     with _path_lock(lock_path):
+        held = getattr(_thread_file_locks, "held", None)
+        if held is None:
+            held = {}
+            _thread_file_locks.held = held
+        if key in held:
+            held[key][0] += 1
+            try:
+                yield
+            finally:
+                held[key][0] -= 1
+            return
         lf = open(lock_path, "a+", encoding="utf-8")
         try:
             fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+        except BaseException:
+            lf.close()
+            raise
+        held[key] = [1, lf]
+        try:
             yield
         finally:
+            held.pop(key, None)
             try:
                 fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
             finally:
