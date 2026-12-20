@@ -1,4 +1,4 @@
-name: Python compilation
+name: Python compilation and minimal regression tests
 on:
   pull_request:
   push:
@@ -11,4 +11,6 @@ jobs:
         with:
           python-version: "3.12"
       - name: Compile runtime and operational sources
-        run: python -m compileall -q agent scripts main.py serve.py
+        run: python -m compileall -q agent scripts tests main.py serve.py
+      - name: Run minimal regression tests
+        run: python -m unittest discover -s tests -v

@@ -1,0 +1,95 @@
+"""Regression tests for datasource.file_lock concurrency and PIT-safe feature health."""
+import json
+import os
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from agent.tools import datasource, feature_health
+
+
+class DatasourceAndPITTests(unittest.TestCase):
+    def test_file_lock_reentrant_and_concurrent_append(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "concurrent.jsonl"
+            # Same-thread nested lock must not deadlock (RLock)
+            with datasource.file_lock(target):
+                with datasource.file_lock(target):
+                    target.write_text("", encoding="utf-8")
+
+            errors = []
+
+            def worker(idx):
+                try:
+                    for j in range(10):
+                        datasource.append_jsonl(target, {"thread": idx, "seq": j})
+                except Exception as exc:  # noqa: BLE001
+                    errors.append(exc)
+
+            threads = [threading.Thread(target=worker, args=(i,)) for i in range(6)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=10)
+                self.assertFalse(t.is_alive(), "file_lock thread deadlocked")
+
+            self.assertEqual(errors, [])
+            lines = [json.loads(line) for line in target.read_text(encoding="utf-8").splitlines() if line.strip()]
+            self.assertEqual(len(lines), 60)
+
+    def test_feature_health_check_respects_as_of_ts_no_future_leak(self):
+        cutoff = 1_700_000_000.0
+        events = [
+            {
+                "event_id": "past-1",
+                "uid": "u_past",
+                "type": "login",
+                "ts": cutoff - 60,
+                "recorded_at": cutoff - 55,
+                "ip": "203.0.113.1",
+                "device_id": "d1",
+            },
+            # Future occurred_at with unknown enum & negative amount: must be excluded
+            {
+                "event_id": "future-1",
+                "uid": "u_future",
+                "type": "unknown_future_type",
+                "ts": cutoff + 60,
+                "recorded_at": cutoff + 60,
+                "amount": -50,
+                "ip": "203.0.113.2",
+                "device_id": "d2",
+            },
+            # Past occurred_at but late-recorded after as_of_ts: must be excluded
+            {
+                "event_id": "late-1",
+                "uid": "u_late",
+                "type": "order",
+                "ts": cutoff - 30,
+                "recorded_at": cutoff + 10,
+                "amount": -999,
+                "ip": "203.0.113.3",
+                "device_id": "d3",
+            },
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            (data_dir / "events_sample.json").write_text(json.dumps(events), encoding="utf-8")
+            (data_dir / "blacklist.json").write_text("[]", encoding="utf-8")
+            (data_dir / "thresholds.json").write_text("{}", encoding="utf-8")
+            with mock.patch.dict(os.environ, {"FK_DATA_DIR": str(data_dir)}, clear=False):
+                os.environ.pop("FK_AUTH_CONFIG", None)
+                datasource.invalidate_cache()
+                report = feature_health.feature_health_check(as_of_ts=cutoff)
+
+        self.assertEqual(report["accounts_checked"], 1)
+        self.assertEqual(report["checks"]["enum_drift"]["level"], "ok")
+        self.assertEqual(report["checks"]["enum_drift"]["unknown_types"], [])
+        self.assertEqual(report["checks"]["value_range"]["level"], "ok")
+        self.assertEqual(report["checks"]["freshness"]["last_event_ts"], cutoff - 60)
+
+
+if __name__ == "__main__":
+    unittest.main()
