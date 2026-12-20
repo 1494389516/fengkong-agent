@@ -47,18 +47,19 @@ def _missingness(uid_features: Dict[str, Dict]) -> Dict:
             "features": per}
 
 
-def _freshness(events: List[Dict]) -> Dict:
+def _freshness(events: List[Dict], as_of_ts: float = None) -> Dict:
     if not events:
         return {"level": "warn", "note": "无事件,新鲜度不可评"}
     last = max(e["ts"] for e in events)
-    age_days = (datetime.now(timezone.utc).timestamp() - last) / 86400.0
+    now_ts = datetime.now(timezone.utc).timestamp() if as_of_ts is None else float(as_of_ts)
+    age_days = (now_ts - last) / 86400.0
     return {"level": "ok" if age_days < WARN_AGE_DAYS else "warn",
             "last_event_ts": last, "age_days": round(age_days, 1),
             "warn_threshold_days": WARN_AGE_DAYS}
 
 
-def _distribution() -> Dict:
-    cur = population_baseline()
+def _distribution(as_of_ts: float = None) -> Dict:
+    cur = population_baseline(as_of_ts=as_of_ts)
     snap_version, snap = latest_baseline_snapshot()
     if snap is None:
         return {"level": "ok", "note": "无基线快照,分布漂移不可比(n/a)",
@@ -108,21 +109,29 @@ def _enums(events: List[Dict]) -> Dict:
         "或回测返回 warn 后补调。fail 必须先修数据面再下结论。"
         "account_profile 已判目标 uid 不存在时不要用本工具解释查无。"
     ),
-    parameters={"type": "object", "properties": {}},
+    parameters={
+        "type": "object",
+        "properties": {
+            "as_of_ts": {
+                "type": "number",
+                "description": "可选评估基准时间戳(Unix秒);省略时使用当前系统时间",
+            },
+        },
+    },
 )
-def feature_health_check():
-    events = load_events()
+def feature_health_check(as_of_ts: float = None):
+    events = load_events(as_of_ts=as_of_ts)
     uids = sorted({e["uid"] for e in events})
     uid_features = {}
     for u in uids:
-        f = account_features(u)
+        f = account_features(u, as_of_ts=as_of_ts)
         if f.get("found"):
             f.setdefault("shared_device_accounts", 0)
             uid_features[u] = f
     checks = {
         "missingness": _missingness(uid_features),
-        "freshness": _freshness(events),
-        "distribution_shift": _distribution(),
+        "freshness": _freshness(events, as_of_ts=as_of_ts),
+        "distribution_shift": _distribution(as_of_ts=as_of_ts),
         "value_range": _range(uid_features),
         "enum_drift": _enums(events),
     }

@@ -79,9 +79,45 @@ def _apply_strict_schema(schema: Dict[str, Any]) -> Dict[str, Any]:
     return schema
 
 
+import threading
+
+_LOAD_LOCK = threading.Lock()
+_LOADED = False
+
+
+def ensure_loaded() -> None:
+    """惰性加载全部 Agent 工具模块并校验注册表。
+
+    在线判定路径(serve.py -> rules/online_store/policy/datasource)无需拉入
+    matplotlib/pandas/seaborn/networkx/jobs 线程池;仅当 Agent 工具面真正被
+    访问(schemas/dispatch/packs/capability_registry)时才完成全量注册。
+    """
+    global _LOADED
+    if _LOADED:
+        return
+    with _LOAD_LOCK:
+        if _LOADED:
+            return
+        from . import (  # noqa: F401
+            blacklist, features, rules, backtest, monitor, charts, scan, graph,
+            actions, drift, calibrate, risk, adversary, draft, reports, feedback,
+            ops, brief, profile, reconcile, graylist, audit, health, engine_status,
+            dataset, rule_mining, model_registry, strategy_registry, jobs,
+            capability, feature_health, lineage, incidents, label_lifecycle,
+            agent_drift, feedback_pipeline, experiments, readiness, feature_parity,
+            risk_knowledge,
+        )
+        # fail-closed:工具增删时 capability 清单必须同步,否则导入阶段失败。
+        capability.validate_registry(_REGISTRY)
+        from ..result_schemas import validate_registry as validate_output_registry
+        validate_output_registry(_REGISTRY)
+        _LOADED = True
+
+
 def schemas(*, strict: bool = False, pack: str = None) -> List[Dict[str, Any]]:
     """生成 tools 参数。strict=True 时对齐 DeepSeek strict mode (beta endpoint)。
     pack: 按任务裁剪发送面(见 packs.py);默认用进程内当前包,eval 未切包时为 full。"""
+    ensure_loaded()
     from . import packs as _packs  # 惰性:packs 读 _REGISTRY,须在注册完成后调用
     allowed = _packs.tool_names(pack if pack is not None else _packs.current())
     out: List[Dict[str, Any]] = []
@@ -110,6 +146,7 @@ def dispatch(name: str, arguments: Dict[str, Any], *, projection: bool = True) -
     """执行工具。异常不上抛,包成 error 返回给模型,让它自行调整。
     权限纪律(P0-7):capability 检查在代码层先于一切 —— approve/admin
     通道与未知工具拒绝并写 security audit,execute 级调用留痕。"""
+    ensure_loaded()
     from . import capability  # 惰性:capability 注册工具时依赖本模块
     denied = capability.enforce(name, name in _REGISTRY)
     if denied:
@@ -150,20 +187,5 @@ def dispatch(name: str, arguments: Dict[str, Any], *, projection: bool = True) -
         return {"error": "%s: %s" % (type(e).__name__, e)}
 
 
-# 导入即注册(注意顺序:rules 依赖 blacklist/featurelib/policy;backtest 依赖
-# rules/policy;charts 依赖 backtest/featurelib/policy;monitor 依赖 blacklist/policy;
-# scan 依赖 backtest;graph 依赖 charts;actions 依赖 policy;calibrate 依赖
-# backtest/featurelib/policy/drift,放 drift 之后;risk/adversary/draft 依赖
-# backtest/drift/policy;feedback 依赖 backtest/reports,actions 惰性回调它;
-# graylist 依赖 backtest/blacklist/policy,放最后;audit/health/engine_status
-# 只依赖 datasource 或 engine;dataset 依赖 featurelib;model_registry 依赖
-# dataset;strategy_registry 依赖 policy/featurelib/rules/model_registry
-# —— 三者放最后,顺序无关)
-from . import blacklist, features, rules, backtest, monitor, charts, scan, graph, actions, drift, calibrate, risk, adversary, draft, reports, feedback, ops, brief, profile, reconcile, graylist, audit, health, engine_status, dataset, rule_mining, model_registry, strategy_registry, jobs, capability, feature_health, lineage, incidents, label_lifecycle, agent_drift, feedback_pipeline, experiments, readiness, feature_parity, risk_knowledge  # noqa: E402,F401
-# intel 由 monitor/profile 传递导入即完成注册,无需在上一行重复列出
-
-# fail-closed:工具增删时 capability 清单必须同步,否则导入阶段失败。
-capability.validate_registry(_REGISTRY)
-
-from ..result_schemas import validate_registry as validate_output_registry
-validate_output_registry(_REGISTRY)
+# 全量工具导入与注册校验已移至 ensure_loaded() 按需触发,避免 serve.py
+# 导入 rules/online_store/datasource 时连带拉入 matplotlib/pandas/networkx/jobs。

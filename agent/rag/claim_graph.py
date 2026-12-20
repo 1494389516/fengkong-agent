@@ -8,7 +8,7 @@ actually registered during the investigation.
 
 def build_claim_evidence_graph(report, event_registry, knowledge_registry, support_audit=None):
     if not isinstance(report, dict):
-        return {"schema_version": 1, "nodes": [], "edges": [],
+        return {"schema_version": 2, "nodes": [], "edges": [],
                 "unresolved_refs": [], "status": "invalid_report"}
 
     event_registry = event_registry if isinstance(event_registry, dict) else {}
@@ -49,8 +49,8 @@ def build_claim_evidence_graph(report, event_registry, knowledge_registry, suppo
                 continue
             metadata = event_registry[ref]
             add_node({"id": ref, "kind": metadata.get("kind", "event_evidence")})
-            edges.append({"from": ref, "to": claim_id, "relation": "supports",
-                          "verified_reference": True})
+            edges.append({"from": claim_id, "to": ref, "relation": "cites",
+                          "verified_reference": True, "semantic_support": "not_evaluated"})
 
         for citation in claim.get("knowledge_citations", []):
             if not (isinstance(citation, str) and citation.startswith("[K:")
@@ -71,11 +71,11 @@ def build_claim_evidence_graph(report, event_registry, knowledge_registry, suppo
                 "section": metadata.get("section", ""),
                 "content_hash": metadata.get("content_hash", ""),
             })
-            edges.append({"from": node_id, "to": claim_id, "relation": "supports",
-                          "verified_reference": True})
+            edges.append({"from": claim_id, "to": node_id, "relation": "cites",
+                          "verified_reference": True, "semantic_support": "not_evaluated"})
 
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "status": "unresolved_references" if unresolved else "ok",
         "nodes": nodes,
         "edges": edges,

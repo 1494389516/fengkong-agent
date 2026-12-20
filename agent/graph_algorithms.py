@@ -72,7 +72,7 @@ class CommunityV1:
         return {"algorithm":self.name,"algorithm_version":self.version,
                 "community_id":None,"community_account_count":0,"community_device_count":0,
                 "account_count":0,"shared_account_count":0,"max_account_device_churn":0,
-                "component_density":0.0,"is_dense_subgraph":False,
+                "component_density":0.0,"bipartite_density":0.0,"is_dense_subgraph":False,
                 "community_risk_density":0.0,"risk_tags":[],"truncated":bool(truncated),
                 "interpretation":"association_features_only"}
 

@@ -94,14 +94,41 @@ def retrieval_audit(state):
     matched = any(row.get('hit_count', 0) for row in completed)
     counter_rows = [row for row in completed if row['purpose'] == 'counterevidence']
     counter_matched = any(row.get('hit_count', 0) for row in counter_rows)
+    # Execution and evidence quality are separate contracts. A completed search
+    # can be empty, ungraded, or explicitly rejected by the retrieval grader.
+    usable = [row for row in completed
+              if row.get('hit_count', 0) and row.get('retrieval_grade') == 'pass']
+    counter_usable = any(row['purpose'] == 'counterevidence' for row in usable)
+    support_usable = any(row['purpose'] != 'counterevidence' for row in usable)
+    if not attempted:
+        counter_status = 'not_applicable'
+    elif not counter_attempted:
+        counter_status = 'not_checked'
+    elif not counter_rows or any(row['status'] not in ('ok', 'no_match') for row in counter_attempted):
+        counter_status = 'incomplete'
+    elif counter_usable:
+        counter_status = 'completed_match'
+    elif not counter_matched:
+        counter_status = 'completed_no_match'
+    elif any(row.get('hit_count', 0) and row.get('retrieval_grade') == 'rewrite_required'
+             for row in counter_rows):
+        counter_status = 'completed_low_quality'
+    else:
+        counter_status = 'completed_ungraded'
     if not rows:
         outcome = 'not_used'
     elif counter_attempted and not counter_rows:
         outcome = 'counterevidence_incomplete'
     elif failed or any(row['status'] == 'pending' for row in attempted):
         outcome = 'retrieval_incomplete'
-    elif matched and 'counterevidence' in purposes:
+    elif support_usable and counter_usable:
         outcome = 'balanced'
+    elif matched and counter_status == 'completed_no_match':
+        outcome = 'counterevidence_no_match'
+    elif matched and counter_status in ('completed_low_quality', 'completed_ungraded'):
+        outcome = 'counterevidence_insufficient'
+    elif matched and not support_usable:
+        outcome = 'retrieval_insufficient'
     elif matched:
         outcome = 'counterevidence_not_checked'
     elif len(attempted) >= _search_limit(state['snapshot']):
@@ -113,6 +140,11 @@ def retrieval_audit(state):
             'counterevidence_attempted': bool(counter_attempted),
             'counterevidence_failed': any(row['purpose'] == 'counterevidence' for row in failed),
             'max_attempts': _search_limit(state['snapshot']), 'purposes': purposes,
+            'counterevidence_status': counter_status,
+            'usable_hit_attempt_count': len(usable),
+            'material_sufficiency': ('lexically_usable' if outcome == 'balanced' else
+                                     'not_applicable' if outcome == 'not_used' else 'insufficient'),
+            'semantic_relevance_verified': False,
             'counterevidence_search_performed': bool(counter_rows),
             'counterevidence_hit': counter_matched}
 

@@ -360,17 +360,17 @@ def refresh_agent_card(card_path=None, records=None) -> int:
         "system prompt": "%s chars(预算 %d)" % (
             metrics.get("system_chars", "-"), SYSTEM_PROMPT_BUDGET),
         "最近刷新(UTC)": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "MODEL_CHAMPION": ("无" if not ch else "%s %s" % (ch["name"], ch["version"])),
-        "MODEL_AUC": "-" if not ch else ch.get("auc"),
-        "MODEL_KS": "-" if not ch else ch.get("ks"),
-        "MODEL_SAMPLE": "-" if not ch else ch.get("sample_count"),
+        "champion": ("`无`" if not ch else "`%s %s`" % (ch["name"], ch["version"])),
+        "auc / ks": "%s / %s" % ("-" if not ch else ch.get("auc"),
+                                 "-" if not ch else ch.get("ks")),
+        "评估样本数": str("-" if not ch else ch.get("sample_count")),
     }
     text = p.read_text(encoding="utf-8")
     refreshed = 0
     for label, val in values.items():
         new_text, n = re.subn(
             r"(\| %s \|)[^|\n]*(?=\|)" % re.escape(label),
-            r"\1 %s " % val.replace("\\", "\\\\"), text)
+            r"\1 %s " % str(val).replace("\\", "\\\\"), text)
         if n:
             text = new_text
             refreshed += n
@@ -389,8 +389,10 @@ def refresh_agent_card(card_path=None, records=None) -> int:
                 refreshed += 1
     # 叙述文本:"工具层 N 个(`N`)" —— 精确模式,不全局替换反引号数字
     # (全局 r"`\d+`" 会误伤文档里其它反引号包裹的整数,如阈值/预算数字)
-    text, n = re.subn(r"工具层 \d+ 个\(\`\d+\`\)",
-                      "工具层 %d 个(\`%d\`)" % (n_tools, n_tools), text)
+    text, n = re.subn(
+        r"工具层 \d+ 个(\*\*)?\(\`\d+\`\)",
+        lambda m: "工具层 %d 个%s(`%d`)" % (n_tools, m.group(1) or "", n_tools),
+        text)
     refreshed += n
     if n_cases:
         text, n = re.subn(r"\(\d+ 个黄金案例", "(%d 个黄金案例" % n_cases, text)

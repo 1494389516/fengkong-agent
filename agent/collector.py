@@ -234,28 +234,28 @@ def enrich_business_event(event, context, connection=None):
                 if type(event_time) not in (int,float) or not math.isfinite(event_time) or abs(event_time-obs['observed_at'])>300:
                     raise ContractError('report/event time mismatch')
                 observations.append(obs)
+            if observations:
+                identities={o['device_id'] for o in observations}
+                if len(identities)!=1: raise ContractError('mixed installation reports require investigation')
+                latest=max(observations,key=lambda o:o['recorded_at'])
+                for field in ('device_id','entity_generation','identity_trust','hardware_attributes'):
+                    result[field]=latest[field]
+                # Graph projection is server-owned, bounded and advisory. Missing/stale graph
+                # intelligence never turns a client claim into a trusted aggregate.
+                from .graph_risk import lookup as graph_lookup
+                graph = graph_lookup(context.tenant, context.app, latest['device_id'],
+                                     latest['entity_generation'], connection=db)
+                if graph is not None:
+                    result['server_graph'] = graph
+                    result['server_graph_status'] = 'current'
+                else:
+                    result['server_graph_status'] = 'pending_or_stale'
+                result['evidence_refs']=[o['evidence_id'] for o in observations]
+            else:
+                result['identity_trust']='asserted'
+                result['evidence_refs']=[]
         finally:
             if connection is None: db.close()
-    if observations:
-        identities={o['device_id'] for o in observations}
-        if len(identities)!=1: raise ContractError('mixed installation reports require investigation')
-        latest=max(observations,key=lambda o:o['recorded_at'])
-        for field in ('device_id','entity_generation','identity_trust','hardware_attributes'):
-            result[field]=latest[field]
-        # Graph projection is server-owned, bounded and advisory. Missing/stale graph
-        # intelligence never turns a client claim into a trusted aggregate.
-        from .graph_risk import lookup as graph_lookup
-        graph = graph_lookup(context.tenant, context.app, latest['device_id'],
-                             latest['entity_generation'], connection=db)
-        if graph is not None:
-            result['server_graph'] = graph
-            result['server_graph_status'] = 'current'
-        else:
-            result['server_graph_status'] = 'pending_or_stale'
-        result['evidence_refs']=[o['evidence_id'] for o in observations]
-    else:
-        result['identity_trust']='asserted'
-        result['evidence_refs']=[]
     return result
 
 

@@ -12,6 +12,7 @@
 - 新调查任务绑定索引内容指纹和事件时间；检索时间由服务端覆盖，不能由模型向未来移动。
 - 调查结果保存引用来源及未检索到的引用ID，并生成`claim_support_audit`：对知识型claim做保守词汇桥接筛查。无词汇桥接会标红；有重合仍只标记需要语义复核，不宣称已验证蕴含或排除矛盾。
 - 调查采用有界纠错检索：先读事件事实，再按用途检索；无匹配可改写，最多3次，知识参与结论时检查反证检索。最终报告逐条绑定事件证据和知识引用。详见 [有界纠错检索](AGENTIC_WORKFLOW.md)。
+- 新任务在创建时固定结构化调查记忆并纳入快照哈希；只使用本租户/app/实体、事件更早且结果在本次 `as_of` 前已经完成的合格调查。原始报告正文不进入记忆，来源任务与结果摘要只留在本地。旧任务缺少固定记忆时使用空记忆，缺少 `completed_at` 的历史结果不补猜时间、不进入新记忆。
 
 ## 快速运行：离线检索
 
@@ -47,7 +48,15 @@ python -m eval.rag_eval
 
 - `retriever`：Hit@1/5、MRR@5、负例拒绝率、hard-case section Top-1，以及 PIT 未来知识和跨平台泄漏探针；
 - `grounding_evaluator_contract`：用 synthetic good/bad claims 验证未知事件引用、未知知识引用和明显 citation/claim 脱节能被评估器抓到；
-- `generator_grounding`：默认不宣称任何 Agent 生成质量。只有显式传入 `--investigations <jsonl>` 时，才统计真实调查结果的报告解析率、引用有效率、结构化 grounding、反证流程完整率、词汇桥接率和 unsupported claim rate。
+- `generator_grounding`：默认不宣称任何 Agent 生成质量。只有显式传入 `--investigations <jsonl>` 时，才统计真实调查结果的报告解析率、引用有效率、结构化 grounding、反证流程完整率、词汇桥接率和结构上无依据的 claim 比例。
+
+Scorecard schema v3 对缺失审计返回 `null`，不再把空记录算成引用有效、反证完整或零错误。
+引用、结构和反证指标同时给出已评估记录数及覆盖率；`no_citations` 不纳入引用有效率分母，
+`not_used` 不纳入反证流程分母，零 claim 不纳入结构质量分母。报告解析率仍以全部输入记录为分母，
+并重新校验报告合同。旧字段 `unsupported_claim_rate` 已更名为
+`structurally_unsupported_claim_rate`，它与 `structurally_grounded_claim_rate` 都是已评估报告内
+逐条 claim 比例的宏平均，不代表语义正确率。反证“流程完成率”和“材料词汇充分率”分开统计，
+历史记录仅有 `balanced` 而没有新状态时归入 `completed_ungraded`，不推断评分通过。
 
 这套指标借鉴 claim-level RAG 评估的拆分思路，但不是 RAGChecker 的复刻，也没有引入其模型依赖。当前 `semantic_entailment_verified_rate` 应保持为 0，直到独立的 entailment/contradiction evaluator 经标注集验证后接入。
 
@@ -115,8 +124,20 @@ python -m eval.rag_eval
 当前限制：
 
 - 小规模单机索引，最多1000文档/10000片段；BM25与向量扫描在Python内执行，不是大规模向量服务。
-- 当前reranker是确定性的领域metadata/意图重排，不是cross-encoder；尚未接入历史索引版本服务、自动审核或GraphRAG。
+- 默认reranker是确定性的领域metadata/意图重排，Cross-Encoder 为可选适配器；尚未接入历史索引版本服务、自动审核或GraphRAG。
 - 未调用真实LLM/embedding服务验证质量；混合检索路径用明确标记的测试向量验证契约、缓存及失败处理。
 - 现有collector观测接口不包含解码后的检测信号正文。新证据工具返回业务事件与SDK来源/硬件观测，不擅自解码可能混淆的原始载荷；这会作为调查缺口提示。
 - 报告使用结构化 claim 合同，并增加保守claim-support词汇筛查；仍未验证文字结论与来源之间的语义蕴含/矛盾，后续应接独立NLI/cross-encoder evaluator并用标注集校准。
 - 后续真实效果验收需要有复核标签的历史事件，对比无RAG、BM25和混合检索，排除未来资料与自身复盘。
+
+### 后续语义验收
+
+引用图 schema v2 使用 `claim → evidence` 的 `cites` 边；`verified_reference=true`
+只证明引用存在，边的 `semantic_support=not_evaluated` 不表示证据支持。旧 schema v1 的
+`supports` 边也只能按引用关系解释，不能直接作为已通过语义核验的数据。
+
+下一阶段标注集应以“具体 claim + 本次事件事实 + 精确知识片段 + 平台/版本/时间”为单位，
+标注支持、矛盾、证据不足、不适用，并记录对应原文和判断理由。重点覆盖否定反转、
+适用条件不满足、多个片段联合推断、知识解释被误写成事件事实、观测缺失及合法行为反证。
+AI 生成用例只能作为待复核材料，不计作人工金标。评估器应在隔离的标注集上验证后接入，
+并报告每类结果及错误放行率；在此之前所有语义核验状态继续保持未验证。

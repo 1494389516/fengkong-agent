@@ -47,16 +47,17 @@ def cli_scope(tenant, dataset, capabilities):
         ctx = authenticate('Bearer ' + os.environ.get('FK_AGENT_TOKEN', ''))
         ctx.require('agent.run')
         allowed = ctx.attributes.get('capabilities', ['read'])
-        if not isinstance(allowed, list) or any(c not in ('read','simulate','propose','execute') for c in allowed):
+        if not isinstance(allowed, list) or not allowed or any(c not in ('read','simulate','propose','execute') for c in allowed):
             raise PermissionError('invalid agent capability grant')
-        scope = RequestScope(ctx.principal, ctx.tenant, ctx.dataset, tuple(allowed), ctx.expires_at)
+        scope = RequestScope(ctx.principal, ctx.tenant, ctx.dataset, (), ctx.expires_at, levels=tuple(allowed))
         with data_context(ctx), request_scope(scope):
             yield scope
     else:
-        if not tenant or not dataset or any(c not in ('read','simulate','propose','execute') for c in capabilities):
+        caps = [c.strip() for c in capabilities if c and c.strip()]
+        if not tenant or not dataset or not caps or any(c not in ('read','simulate','propose','execute') for c in caps):
             raise ValueError('explicit local tenant, dataset and agent capabilities required')
         scope = RequestScope('os:%s:%s' % (os.getuid(), getpass.getuser()), tenant,
-                             str(Path(dataset).resolve()), tuple(capabilities), time.time()+3600)
+                             str(Path(dataset).resolve()), (), time.time()+3600, levels=tuple(caps))
         previous = {key: os.environ.get(key) for key in ('FK_DATA_DIR','FK_SCOPE_TENANT')}
         os.environ['FK_DATA_DIR'] = scope.dataset
         os.environ['FK_SCOPE_TENANT'] = scope.tenant
@@ -205,12 +206,16 @@ def _session():
                 print("  [%s] #%d %s(已记审计日志)" % (
                     "已批准" if approve else "已驳回", a["action_id"], a.get("kind")))
             continue
-        answer = agent.ask(
-            user_input,
-            on_tool=lambda name, args: print("  [工具] %s(%s)" % (name, args)),
-            on_usage=lambda u: print(_fmt_round_usage(u)),
-            on_notice=lambda msg: print("  [上下文] %s" % msg),
-        )
+        try:
+            answer = agent.ask(
+                user_input,
+                on_tool=lambda name, args: print("  [工具] %s(%s)" % (name, args)),
+                on_usage=lambda u: print(_fmt_round_usage(u)),
+                on_notice=lambda msg: print("  [上下文] %s" % msg),
+            )
+        except Exception as exc:
+            print("\n  [错误] %s: %s" % (type(exc).__name__, exc))
+            continue
         print("\n%s" % answer)
         print(_fmt_session_usage(agent))
 

@@ -5,32 +5,49 @@ the online decision/event authority. A production graph database can replace thi
 adapter without changing graph algorithms or Decision enrichment.
 """
 import sqlite3
-from .tools.datasource import data_dir
+import threading
+from .tools.datasource import data_dir, file_lock
+
+_INIT_LOCK = threading.Lock()
+_INITIALIZED_DBS: set = set()
 
 
 class SQLiteGraphStore:
     def connect(self):
-        path=data_dir()/"graph.sqlite3"
-        path.parent.mkdir(parents=True,exist_ok=True)
-        db=sqlite3.connect(path,timeout=10)
-        db.execute("PRAGMA journal_mode=WAL")
+        path = data_dir()/"graph.sqlite3"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        db = sqlite3.connect(path, timeout=10)
+        resolved = str(path.resolve())
+        inode = path.stat().st_ino if path.exists() else None
+        cache_key = (resolved, inode) if inode is not None else None
+        need_init = True
+        if cache_key is not None:
+            with _INIT_LOCK:
+                need_init = cache_key not in _INITIALIZED_DBS
+        if need_init:
+            with file_lock(path):
+                db.execute("PRAGMA journal_mode=WAL")
+                db.executescript("""
+                CREATE TABLE IF NOT EXISTS observations (
+                  evidence_id TEXT PRIMARY KEY, tenant TEXT NOT NULL, app TEXT NOT NULL,
+                  uid TEXT, device_id TEXT NOT NULL, entity_generation TEXT NOT NULL,
+                  ip TEXT, observed_at REAL NOT NULL, recorded_at REAL NOT NULL);
+                CREATE INDEX IF NOT EXISTS graph_device_time
+                  ON observations(tenant,app,device_id,entity_generation,observed_at);
+                CREATE INDEX IF NOT EXISTS graph_uid_time
+                  ON observations(tenant,app,uid,observed_at);
+                CREATE INDEX IF NOT EXISTS graph_scope_recorded
+                  ON observations(tenant,app,recorded_at DESC,evidence_id DESC);
+                CREATE TABLE IF NOT EXISTS dirty_devices (
+                  tenant TEXT NOT NULL, app TEXT NOT NULL, device_id TEXT NOT NULL,
+                  entity_generation TEXT NOT NULL,
+                  PRIMARY KEY(tenant,app,device_id,entity_generation));
+                """)
+            new_inode = path.stat().st_ino if path.exists() else None
+            if new_inode is not None:
+                with _INIT_LOCK:
+                    _INITIALIZED_DBS.add((resolved, new_inode))
         db.execute("PRAGMA synchronous=FULL")
-        db.executescript("""
-        CREATE TABLE IF NOT EXISTS observations (
-          evidence_id TEXT PRIMARY KEY, tenant TEXT NOT NULL, app TEXT NOT NULL,
-          uid TEXT, device_id TEXT NOT NULL, entity_generation TEXT NOT NULL,
-          ip TEXT, observed_at REAL NOT NULL, recorded_at REAL NOT NULL);
-        CREATE INDEX IF NOT EXISTS graph_device_time
-          ON observations(tenant,app,device_id,entity_generation,observed_at);
-        CREATE INDEX IF NOT EXISTS graph_uid_time
-          ON observations(tenant,app,uid,observed_at);
-        CREATE INDEX IF NOT EXISTS graph_scope_recorded
-          ON observations(tenant,app,recorded_at DESC,evidence_id DESC);
-        CREATE TABLE IF NOT EXISTS dirty_devices (
-          tenant TEXT NOT NULL, app TEXT NOT NULL, device_id TEXT NOT NULL,
-          entity_generation TEXT NOT NULL,
-          PRIMARY KEY(tenant,app,device_id,entity_generation));
-        """)
         return db
 
     def append(self,observation):

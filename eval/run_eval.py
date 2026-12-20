@@ -1124,7 +1124,10 @@ def run_lineage_layer() -> int:
 def run_feature_health_layer() -> int:
     """离线:特征健康检查 —— 原始样本全绿;脏数据(负值/未知类型/高缺失)判 fail。"""
     checks = []
-    r = _fixture_dispatch("feature_health_check", {})
+    sample_events = json.loads((ROOT / "data" / "events_sample.json").read_text(
+        encoding="utf-8"))
+    sample_as_of = max(e["ts"] for e in sample_events) + 86400.0
+    r = _fixture_dispatch("feature_health_check", {"as_of_ts": sample_as_of})
     checks += [
         ("原始样本:summary=ok 且 5 维全绿",
          r.get("summary") == "ok"

@@ -82,13 +82,13 @@
 
 | 指标 | 值 |
 |---|---|
-| git commit | `dfc2dde` |
+| git commit | `fd309ce` |
 | 数据指纹 | `028ccc9fef784b6b` |
-| 工具数 | 86 |
-| 离线断言 | 490 项 |
-| 工具 schema | 39384 chars(预算 40500) |
-| system prompt | 5636 chars(预算 5700) |
-| 最近刷新(UTC) | 2026-08-20T10:10:27Z |
+| 工具数 | 88 |
+| 离线断言 | 497 项 |
+| 工具 schema | 40389 chars(预算 40500) |
+| system prompt | 5632 chars(预算 5700) |
+| 最近刷新(UTC) | 2026-12-08T14:58:28Z |
 
 > 完整评估报告:`python3 eval/run_eval.py --offline --report out/eval_report.md`
 > 案例库账本:`eval/cases_changelog.md`(24 个黄金案例,含红队与唯一引擎纪律)。

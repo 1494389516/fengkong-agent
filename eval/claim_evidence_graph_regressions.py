@@ -28,6 +28,11 @@ class ClaimEvidenceGraphRegression(unittest.TestCase):
         self.assertNotIn("knowledge:missing", ids)
         self.assertEqual(len(graph["unresolved_refs"]), 2)
         self.assertEqual(graph["status"], "unresolved_references")
+        self.assertEqual(graph['schema_version'], 2)
+        for edge in graph['edges']:
+            self.assertEqual(edge['relation'], 'cites')
+            self.assertEqual(edge['from'], 'claim:0')
+            self.assertEqual(edge['semantic_support'], 'not_evaluated')
         self.assertFalse(next(n for n in graph["nodes"] if n["id"] == "claim:0")
                          ["semantic_entailment_verified"])
 

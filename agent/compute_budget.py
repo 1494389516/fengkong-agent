@@ -48,14 +48,21 @@ def current_budget():
 def feature_budget(contract=None):
     if _current.get() is not None:
         active = _current.get()
-        if contract is not None:
-            limits = validate_contract(contract)
-            for key, value in limits.items():
-                if type(value) is int and key != 'version':
-                    active.contract[key] = min(active.contract[key], value)
-            active.deadline = min(active.deadline, time.monotonic() + limits['deadline_ms'] / 1000)
-        active.check()
-        yield active
+        prev_contract = dict(active.contract)
+        prev_deadline = active.deadline
+        try:
+            if contract is not None:
+                limits = validate_contract(contract)
+                for key, value in limits.items():
+                    if type(value) is int and key != 'version':
+                        active.contract[key] = min(active.contract[key], value)
+                active.deadline = min(active.deadline, time.monotonic() + limits['deadline_ms'] / 1000)
+            active.check()
+            yield active
+            active.check()
+        finally:
+            active.contract = prev_contract
+            active.deadline = prev_deadline
         return
     if contract is None:
         from .runtime_bundle import current_bundle

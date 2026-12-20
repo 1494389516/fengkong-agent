@@ -26,7 +26,8 @@ def route_query(query):
         cues = _CUES[plane]
         matched = sorted({
             cue for cue in cues
-            if cue.casefold() in normalized or cue.casefold() in token_set
+            if (cue.casefold() in token_set if cue.isascii()
+                else (cue.casefold() in normalized or cue.casefold() in token_set))
         })
         if matched:
             scored.append((plane, len(matched), matched[:8]))

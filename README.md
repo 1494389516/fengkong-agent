@@ -234,14 +234,14 @@ Agent 的 token 预算按 `reset()` 划分案例：默认每案例累计 60,000 
 
 | 项 | 值 |
 |---|---|
-| git commit | `dfc2dde` |
-| 工具数 | 86 |
-| 工具 schema | 39384 chars |
-| system prompt | 5636 chars |
+| git commit | `fd309ce` |
+| 工具数 | 88 |
+| 工具 schema | 40389 chars |
+| system prompt | 5632 chars |
 | 数据指纹 | `028ccc9fef784b6b` |
-| 离线断言数 | 490 |
+| 离线断言数 | 497 |
 | agent 黄金案例 | 24 |
-| 最近刷新(UTC) | 2026-08-20T10:10:27Z |
+| 最近刷新(UTC) | 2026-12-08T14:58:28Z |
 
 <!-- AUTO-SYNC:FK-DOC-SNAPSHOT-END -->
 
@@ -307,7 +307,9 @@ adapter；Agent/图计算等异步消费者应消费该边界，而不是进入 
 Decision 读取的服务端计算特征。默认分别使用独立的 `graph.sqlite3` 与
 `features.sqlite3`，不再把图状态塞进在线决策 `online.sqlite3`。
 
-新增 `temporal_community_v1`，按证据 knowledge time 做半衰期衰减；可通过 `FK_GRAPH_SHADOW_ALGORITHM` 作为 challenger 运行。challenger 只写 `graph_risk_shadow_v1`，Decision 永远只读主 `graph_risk_v1`，因此算法实验不会偷偷改变线上处置。\n\n当前算法 `community_v1` 使用设备-账号二部图的连通分量与 modularity community
+新增 `temporal_community_v1`，按证据 knowledge time 做半衰期衰减；可通过 `FK_GRAPH_SHADOW_ALGORITHM` 作为 challenger 运行。challenger 只写 `graph_risk_shadow_v1`，Decision 永远只读主 `graph_risk_v1`，因此算法实验不会偷偷改变线上处置。
+
+当前算法 `community_v1` 使用设备-账号二部图的连通分量与 modularity community
 生成 shared-device、identity-churn、density 等可解释特征。输出明确标记
 `association_features_only`；`community_risk_density` 是结构启发式分数，不是
 欺诈概率。后续 GNN/社区发现实现应替换算法 adapter，而不是改 Collector 或

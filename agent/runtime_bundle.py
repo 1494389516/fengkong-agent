@@ -4,10 +4,21 @@ import copy
 import hashlib
 import json
 import os
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 
 _state = contextvars.ContextVar('runtime_bundle', default=None)
+_cache_lock = threading.Lock()
+# (namespace, pubkey_resolved) -> {active_bytes, pubkey_sig, bundle_path, bundle_sig, manifest}
+_verified_cache = {}
+_lkg_written = {}
+
+
+def _file_sig(p: Path):
+    st = p.stat()
+    return (st.st_ino, st.st_mtime_ns, st.st_size)
+
 
 def current_bundle():
     state = _state.get()
@@ -30,14 +41,53 @@ def _load():
         return None, None
     from .release_publisher import SignedBundleReader
     from .tools.datasource import data_dir, atomic_write_json
-    reader = SignedBundleReader(root, attributes.get('runtime_public_key') or os.environ['FK_RUNTIME_PUBLIC_KEY'])
-    namespace = str(Path(root).resolve()) + ((':tenant:' + context.tenant + '/app:' + context.app) if context else ':unscoped')
+    root_path = Path(root)
+    pubkey_path = Path(attributes.get('runtime_public_key') or os.environ['FK_RUNTIME_PUBLIC_KEY'])
+    namespace = str(root_path.resolve()) + ((':tenant:' + context.tenant + '/app:' + context.app) if context else ':unscoped')
+    cache_key = (namespace, str(pubkey_path.resolve()))
+    active_path = root_path / 'active.json'
+
+    # Fast path: skip repeated Ed25519 verification & fsync when pointer/bundle/key are unchanged.
+    try:
+        active_bytes = active_path.read_bytes()
+        pubkey_sig = _file_sig(pubkey_path)
+        with _cache_lock:
+            entry = _verified_cache.get(cache_key)
+        if entry is not None and entry['active_bytes'] == active_bytes and entry['pubkey_sig'] == pubkey_sig:
+            if _file_sig(entry['bundle_path']) == entry['bundle_sig']:
+                manifest = copy.deepcopy(entry['manifest'])
+                _check_scope(manifest)
+                return manifest, None
+    except OSError:
+        pass
+
+    reader = SignedBundleReader(root, pubkey_path)
     cache_root = Path(os.environ['FK_RUNTIME_CACHE_DIR']) if os.environ.get('FK_RUNTIME_CACHE_DIR') else data_dir()
     cache = cache_root / ('runtime_lkg_' + hashlib.sha256(namespace.encode()).hexdigest() + '.json')
     try:
+        active_bytes = active_path.read_bytes()
+        pubkey_sig = _file_sig(pubkey_path)
         manifest = reader.read()
         _check_scope(manifest)
-        atomic_write_json(cache, {'activation_id': manifest['activation']['id']})
+        act_id = manifest['activation']['id']
+        bundle_path = root_path / 'bundles' / (act_id + '.json')
+        bundle_sig = _file_sig(bundle_path)
+        with _cache_lock:
+            _verified_cache[cache_key] = {
+                'active_bytes': active_bytes,
+                'pubkey_sig': pubkey_sig,
+                'bundle_path': bundle_path,
+                'bundle_sig': bundle_sig,
+                'manifest': copy.deepcopy(manifest),
+            }
+            need_lkg = _lkg_written.get(str(cache)) != act_id or not cache.exists()
+        if need_lkg:
+            try:
+                atomic_write_json(cache, {'activation_id': act_id})
+                with _cache_lock:
+                    _lkg_written[str(cache)] = act_id
+            except OSError:
+                pass
         return manifest, None
     except Exception as exc:
         error = {'status':'invalid', 'required':True, 'reason':'runtime_bundle_invalid',

@@ -293,6 +293,7 @@ def _map_remote(raw: Dict[str, Any]) -> Dict[str, Any]:
 
 
 _registry_snapshots: Dict[str, Any] = {}
+_registry_lkg_digests: Dict[str, str] = {}
 _registry_lock = threading.Lock()
 
 
@@ -311,11 +312,21 @@ def _read_registry(loader, path, kind):
                 raise ValueError("invalid strategy thresholds")
         if kind == "model" and sum(r["status"] == "champion" for r in rows) > 1:
             raise ValueError("multiple champion models")
+        encoded = json.dumps(rows, sort_keys=True, separators=(",", ":"))
+        digest = hashlib.sha256(encoded.encode()).hexdigest()
+        lkg_path = path.with_suffix(path.suffix + ".lkg")
         with _registry_lock:
             _registry_snapshots[key] = copy.deepcopy(rows)
-        from .tools.datasource import atomic_write_json
-        encoded = json.dumps(rows, sort_keys=True, separators=(",", ":"))
-        atomic_write_json(path.with_suffix(path.suffix + ".lkg"), {"rows": rows, "sha256": hashlib.sha256(encoded.encode()).hexdigest()})
+            need_write = _registry_lkg_digests.get(key) != digest or not lkg_path.exists()
+        if need_write:
+            try:
+                from .tools.datasource import atomic_write_json
+                atomic_write_json(lkg_path, {"rows": rows, "sha256": digest})
+                with _registry_lock:
+                    _registry_lkg_digests[key] = digest
+            except OSError:
+                # 只读挂载下 LKG 缓存落盘失败不应导致合法注册表被误判降级
+                pass
         return rows, None
     except Exception as exc:
         with _registry_lock:

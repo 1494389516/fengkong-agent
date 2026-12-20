@@ -76,7 +76,7 @@ class AuditRegression(unittest.TestCase):
         begin_search(state, {'query':'counter','purpose':'counterevidence'})
         finish_search(state, {'status':'no_match','hits':[]})
         audit = retrieval_audit(state)
-        self.assertEqual(audit['outcome'], 'balanced')
+        self.assertEqual(audit['outcome'], 'counterevidence_no_match')
         self.assertTrue(audit['counterevidence_search_performed'])
         self.assertFalse(audit['counterevidence_hit'])
 

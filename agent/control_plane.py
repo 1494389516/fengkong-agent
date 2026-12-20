@@ -84,8 +84,19 @@ class ReleaseController:
                 fcntl.flock(lock, fcntl.LOCK_UN)
 
     def snapshot(self):
-        with self._transaction() as state:
-            return copy.deepcopy(state)
+        if not self.path.exists():
+            return {'bundles': {}, 'active': None, 'activations': []}
+        lock_path = self.path.with_suffix(self.path.suffix + '.lock')
+        if lock_path.exists():
+            with lock_path.open('r') as lock:
+                fcntl.flock(lock, fcntl.LOCK_SH)
+                try:
+                    state = (json.loads(self.path.read_text()) if self.path.exists()
+                             else {'bundles': {}, 'active': None, 'activations': []})
+                    return copy.deepcopy(state)
+                finally:
+                    fcntl.flock(lock, fcntl.LOCK_UN)
+        return copy.deepcopy(json.loads(self.path.read_text()))
 
     def propose(self, token, bundle):
         principal = self._principal(token, 'proposer')

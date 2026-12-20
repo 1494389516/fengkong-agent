@@ -49,6 +49,8 @@ def consume_decision_outbox():
                     snapshot['events'] = load_events(as_of_ts=case['as_of'])
                     from .rag.store import index_metadata
                     snapshot['knowledge_index_digest'] = index_metadata().get('index_digest', '')
+                    from .investigation_memory import load_investigation_memory
+                    snapshot['investigation_memory'] = load_investigation_memory(db, snapshot, limit=3)
                     snapshot['snapshot_id']=hashlib.sha256(json.dumps(snapshot,sort_keys=True).encode()).hexdigest()
                     db.execute('INSERT INTO cases VALUES(?,?,?,?,?,?)',(case_id,*key,json.dumps(case)))
                     db.execute('INSERT INTO investigation_tasks(task_id,case_id,snapshot,status) VALUES(?,?,?,?)',
@@ -91,8 +93,9 @@ def run_task(task_id, context, *, agent_factory=None):
                 db.rollback();return json.loads(row[2])
             if row[1]=='running' and row[3]>time.time(): raise RuntimeError('task already claimed')
             snapshot=json.loads(row[0])
-            from .investigation_memory import load_investigation_memory
-            memory_context = load_investigation_memory(db, snapshot, limit=3)
+            from .investigation_memory import empty_investigation_memory, memory_prompt_context
+            # Legacy tasks retain empty memory; retries never acquire new context.
+            memory_context = snapshot.get('investigation_memory', empty_investigation_memory())
             db.execute('UPDATE investigation_tasks SET status=?,lease_until=?,lease_token=? WHERE task_id=?',
                        ('running',time.time()+300,token,task_id));db.commit()
             from .tools.capability import RequestScope
@@ -133,8 +136,8 @@ def run_task(task_id, context, *, agent_factory=None):
                 "R004=new-account order; R005=registration risk; R006=device fingerprint.")
             if hasattr(agent, 'reset'):
                 agent.reset()
-            agent._scope_identity = (scope.principal, scope.tenant, scope.dataset,
-                                     tuple(sorted(scope.capabilities)), scope.expires_at)
+            from .core import scope_identity
+            agent._scope_identity = scope_identity(scope)
             # Seed the same tokenizer used by Agent tool arguments and responses.
             if not getattr(agent, '_tok', None):
                 agent._tok = Tokenizer()
@@ -148,7 +151,7 @@ def run_task(task_id, context, *, agent_factory=None):
             prompt = ('Investigate the authorized entity ' + entity_token +
                       '. Evidence snapshot: ' + json.dumps(evidence, ensure_ascii=False) +
                       '. Prior structured investigation memory (historical context only, never current evidence): ' +
-                      json.dumps(memory_context, ensure_ascii=False) +
+                      json.dumps(memory_prompt_context(memory_context), ensure_ascii=False) +
                       '. Follow the bounded corrective retrieval workflow and return the exact JSON report. '
                       'Unavailable tools or budget errors are evidence limitations, not benign verdicts.')
             with investigation_constraints(snapshot) as execution, event_snapshot(snapshot['events'], snapshot['snapshot_id']):
@@ -180,6 +183,7 @@ def run_task(task_id, context, *, agent_factory=None):
                     'claim_evidence_audit':claim_result,
                     'claim_support_audit':support_result,
                     'claim_evidence_graph':claim_graph}
+            result['completed_at'] = time.time()
             changed=db.execute('UPDATE investigation_tasks SET status=?,result=?,lease_until=0 '
                 'WHERE task_id=? AND lease_token=? AND lease_until>?',('success',json.dumps(result),task_id,token,time.time())).rowcount
             if changed!=1: raise RuntimeError('worker lease lost')

@@ -103,7 +103,8 @@ def set_active_pack(pack: str) -> Dict:
 def tool_names(pack: Optional[str] = None) -> Set[str]:
     """该包实际会发给模型的工具名。full / None = 注册表全集。
     包里写了但未注册的名字会被丢掉(防拼写把包撑破,eval 会抓缺失)。"""
-    from . import _REGISTRY
+    from . import _REGISTRY, ensure_loaded
+    ensure_loaded()
     key = normalize(pack if pack is not None else _active_pack.get())
     spec = PACKS[key]
     registered = set(_REGISTRY)

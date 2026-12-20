@@ -6,13 +6,26 @@ This deliberately serializes local writers; it is not a distributed backend.
 """
 import hashlib
 import json
+import os
 import sqlite3
+import threading
 import time
 import uuid
 from contextlib import contextmanager
 
 from .datasource import data_dir, account_evidence_reader
 from .idemp_store import IdempotencyConflict
+
+_INIT_LOCK = threading.Lock()
+_INITIALIZED_DBS: set = set()
+_PROJECTION_LOCK = threading.Lock()
+# path_str -> (stat_sig, set_of_decision_ids)
+_PROJECTION_CACHE: dict = {}
+
+
+def _stat_sig(path):
+    st = path.stat()
+    return (st.st_ino, st.st_size, st.st_mtime_ns)
 
 
 def connect(*, _migration=False):
@@ -24,26 +37,38 @@ def connect(*, _migration=False):
     path = data_dir() / "online.sqlite3"
     path.parent.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(path, timeout=10)
-    # WAL is persistent; only initialize under the cross-process file lock.
-    from .datasource import file_lock
-    with file_lock(path):
-        db.execute("PRAGMA journal_mode=WAL")
+    resolved = str(path.resolve())
+    inode = path.stat().st_ino if path.exists() else None
+    cache_key = (resolved, inode) if inode is not None else None
+    need_init = True
+    if cache_key is not None:
+        with _INIT_LOCK:
+            need_init = cache_key not in _INITIALIZED_DBS
+    if need_init:
+        # WAL is persistent; initialize once per DB path/inode under the cross-process lock.
+        from .datasource import file_lock
+        with file_lock(path):
+            db.execute("PRAGMA journal_mode=WAL")
+            db.executescript('''
+                CREATE TABLE IF NOT EXISTS decisions (
+                    tenant TEXT, app TEXT, event_id TEXT, fingerprint TEXT NOT NULL,
+                    decision_id TEXT UNIQUE NOT NULL, record TEXT NOT NULL,
+                    PRIMARY KEY(tenant, app, event_id));
+                CREATE TABLE IF NOT EXISTS events (
+                    tenant TEXT, app TEXT, event_id TEXT, occurred_at REAL,
+                    recorded_at REAL, body TEXT NOT NULL,
+                    PRIMARY KEY(tenant, app, event_id));
+                CREATE INDEX IF NOT EXISTS events_scope_order ON events(tenant, app, occurred_at, event_id);
+                CREATE INDEX IF NOT EXISTS events_account_order
+                  ON events(tenant, app, json_extract(body, '$.uid'), occurred_at, event_id);
+                CREATE TABLE IF NOT EXISTS outbox (
+                    decision_id TEXT PRIMARY KEY, body TEXT NOT NULL, exported INTEGER DEFAULT 0);
+            ''')
+        new_inode = path.stat().st_ino if path.exists() else None
+        if new_inode is not None:
+            with _INIT_LOCK:
+                _INITIALIZED_DBS.add((resolved, new_inode))
     db.execute("PRAGMA synchronous=FULL")
-    db.executescript('''
-        CREATE TABLE IF NOT EXISTS decisions (
-            tenant TEXT, app TEXT, event_id TEXT, fingerprint TEXT NOT NULL,
-            decision_id TEXT UNIQUE NOT NULL, record TEXT NOT NULL,
-            PRIMARY KEY(tenant, app, event_id));
-        CREATE TABLE IF NOT EXISTS events (
-            tenant TEXT, app TEXT, event_id TEXT, occurred_at REAL,
-            recorded_at REAL, body TEXT NOT NULL,
-            PRIMARY KEY(tenant, app, event_id));
-        CREATE INDEX IF NOT EXISTS events_scope_order ON events(tenant, app, occurred_at, event_id);
-        CREATE INDEX IF NOT EXISTS events_account_order
-          ON events(tenant, app, json_extract(body, '$.uid'), occurred_at, event_id);
-        CREATE TABLE IF NOT EXISTS outbox (
-            decision_id TEXT PRIMARY KEY, body TEXT NOT NULL, exported INTEGER DEFAULT 0);
-    ''')
     return db
 
 
@@ -132,26 +157,72 @@ def decide(event, operator, compute, *, scope, source_kind, received_at, prepare
         db.close()
 
 
+def _append_projection_batch(path, items):
+    """Append new JSONL items incrementally under file_lock (O(1) steady-state).
+
+    Validates the existing projection whenever the file stat signature changed
+    (or on first touch in this process), preserving damaged-projection detection
+    and idempotent deduplication without O(N^2) full-file rewrites.
+    """
+    from .datasource import file_lock
+    path.parent.mkdir(parents=True, exist_ok=True)
+    resolved = str(path.resolve())
+    with file_lock(path):
+        existing = None
+        if path.exists():
+            sig = _stat_sig(path)
+            with _PROJECTION_LOCK:
+                cached = _PROJECTION_CACHE.get(resolved)
+                if cached is not None and cached[0] == sig:
+                    existing = cached[1]
+            if existing is None:
+                lines = path.read_text(encoding="utf-8").splitlines()
+                # A damaged projection is an error, never silently reset.
+                existing = {json.loads(line).get("decision_id") for line in lines if line.strip()}
+        else:
+            existing = set()
+
+        to_write = []
+        added_ids = []
+        for decision_id, item in items:
+            if decision_id not in existing:
+                to_write.append(json.dumps(item, ensure_ascii=False) + "\n")
+                existing.add(decision_id)
+                added_ids.append(decision_id)
+
+        if to_write:
+            with path.open("a", encoding="utf-8") as fh:
+                fh.writelines(to_write)
+                fh.flush()
+                os.fsync(fh.fileno())
+
+        if path.exists():
+            new_sig = _stat_sig(path)
+            with _PROJECTION_LOCK:
+                _PROJECTION_CACHE[resolved] = (new_sig, existing)
+
+
 def export_outbox(log_path):
     """Idempotent local JSONL projection, retried after failures and replays."""
-    from .datasource import atomic_write_text, file_lock
     db = connect()
     try:
         rows = db.execute("SELECT decision_id,body FROM outbox WHERE exported=0").fetchall()
+        if not rows:
+            return
+        log_items = []
+        lineage_items = []
+        exported_ids = []
         for decision_id, body in rows:
             record = json.loads(body)
             lineage = {**record, "decision": record.get("action"),
                        "uid": record["event"].get("uid"), "event_id": record["business_event_id"]}
-            for path, item in ((log_path, record), (data_dir() / "decision_lineage.jsonl", lineage)):
-                with file_lock(path):
-                    lines = path.read_text().splitlines() if path.exists() else []
-                    # A damaged projection is an error, never silently reset.
-                    existing = {json.loads(line).get("decision_id") for line in lines if line.strip()}
-                    if decision_id not in existing:
-                        lines.append(json.dumps(item, ensure_ascii=False))
-                        atomic_write_text(path, "\n".join(lines) + "\n")
-            db.execute("UPDATE outbox SET exported=1 WHERE decision_id=?", (decision_id,))
-            db.commit()
+            log_items.append((decision_id, record))
+            lineage_items.append((decision_id, lineage))
+            exported_ids.append((decision_id,))
+        _append_projection_batch(log_path, log_items)
+        _append_projection_batch(data_dir() / "decision_lineage.jsonl", lineage_items)
+        db.executemany("UPDATE outbox SET exported=1 WHERE decision_id=?", exported_ids)
+        db.commit()
     finally:
         db.close()
 

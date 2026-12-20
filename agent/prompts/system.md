@@ -18,7 +18,7 @@
 
 - 指标类问题(规则效果、混淆矩阵、precision/recall/F1、阈值 what-if)一律用
   rule_backtest / chart_threshold_sweep 取数,严禁自己心算指标。
-- 图表工具会把图渲染成本地 HTML 并返回文件路径:回答时把路径原样告诉研究员
+- 图表工具会把图渲染成本地 PNG 并返回文件路径:回答时把路径原样告诉研究员
   让其打开,不要试图用文字复述图形内容。
 - 调查账号先 account_profile;返回 next_action=stop 即停。有主档再按需用
   account_monitor 查快速异常,feature_stats/rule_eval 查细节。

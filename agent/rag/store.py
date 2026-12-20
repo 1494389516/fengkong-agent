@@ -77,11 +77,20 @@ def _admitted_files(directory):
         raise ValueError('knowledge corpus differs from admission manifest: '
                          f'extra={extra[:5]} missing={missing[:5]}')
     for relative, expected_sha in approved.items():
-        if not isinstance(expected_sha, str) or not re.fullmatch(r'[0-9a-f]{40}', expected_sha):
+        if not isinstance(expected_sha, str):
             raise ValueError('invalid admitted blob sha: ' + relative)
         raw = discovered[relative].read_bytes()
-        if _git_blob_sha(raw) != expected_sha:
-            raise ValueError('knowledge document changed without admission review: ' + relative)
+        if re.fullmatch(r'sha256:[0-9a-f]{64}', expected_sha):
+            if ('sha256:' + hashlib.sha256(raw).hexdigest()) != expected_sha:
+                raise ValueError('knowledge document changed without admission review: ' + relative)
+        elif re.fullmatch(r'[0-9a-f]{64}', expected_sha):
+            if hashlib.sha256(raw).hexdigest() != expected_sha:
+                raise ValueError('knowledge document changed without admission review: ' + relative)
+        elif re.fullmatch(r'[0-9a-f]{40}', expected_sha):
+            if _git_blob_sha(raw) != expected_sha:
+                raise ValueError('knowledge document changed without admission review: ' + relative)
+        else:
+            raise ValueError('invalid admitted blob sha: ' + relative)
     return [discovered[name] for name in sorted(discovered)]
 
 
@@ -158,10 +167,24 @@ def index_metadata():
         return dict(db.execute('SELECT key,value FROM metadata'))
 
 
+import threading as _threading
+
+_INDEX_CACHE_LOCK = _threading.Lock()
+# resolved_path -> (stat_sig, meta_dict, rows_list)
+_INDEX_CACHE = {}
+
+
 def read_index():
     path = index_path()
     if not path.exists():
         return {}, []
+    resolved = str(path.resolve())
+    st = path.stat()
+    sig = (st.st_ino, st.st_mtime_ns, st.st_size)
+    with _INDEX_CACHE_LOCK:
+        cached = _INDEX_CACHE.get(resolved)
+        if cached is not None and cached[0] == sig:
+            return dict(cached[1]), [dict(r) for r in cached[2]]
     with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
         # One read transaction keeps metadata and chunks from the same generation.
         db.execute('BEGIN')
@@ -169,6 +192,8 @@ def read_index():
         rows = [json.loads(r[0]) for r in db.execute('SELECT body FROM chunks ORDER BY chunk_id LIMIT ?', (MAX_CHUNKS + 1,))]
     if len(rows) > MAX_CHUNKS:
         raise ValueError('index exceeds small-corpus budget')
+    with _INDEX_CACHE_LOCK:
+        _INDEX_CACHE[resolved] = (sig, dict(meta), [dict(r) for r in rows])
     return meta, rows
 
 

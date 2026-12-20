@@ -68,10 +68,33 @@ finding、没有证据的反证声明，以及使用知识后未做反证检索�
 - `knowledge_citation_audit`：检查输出里的知识引用是否确实在本次任务中检索过。
 - `claim_evidence_audit`：检查每条结论是否绑定已读取的事件证据和知识引用。
 - `claim_support_audit`：对知识引用与claim做保守词汇桥接筛查；只能发现明显脱节，不能证明蕴含或排除矛盾。
+- `claim_evidence_graph`：schema v2 使用从 claim 指向证据的 `cites` 边，引用合法与语义支持分开；当前边的语义状态为 `not_evaluated`。
 - `investigation_report`：通过结构验证后的报告；格式无效时为 null，原始 `summary` 保留审计。
 
 这些检查证明来源绑定和流程完整性，不证明文字结论与来源之间存在语义蕴含。
 真实语义支持仍需经标注样本评估，或后续增加独立、可审计的 claim evaluator。
+
+### 流程执行与材料充分度
+
+`retrieval_audit.counterevidence_status` 区分 `not_applicable`（未使用检索）、
+`not_checked`、`incomplete`、`completed_match`、`completed_no_match`、
+`completed_low_quality` 和 `completed_ungraded`。完成一次反证调用并不表示找到适用反证。
+
+只有非反证检索与反证检索都存在命中且评分为 `pass`、且没有调用失败/未完成时，
+`outcome` 才为 `balanced`。`pass` 仍只是词汇筛查通过，不能证明语义蕴含。
+反证无匹配返回 `counterevidence_no_match`，反证评分不通过或缺失返回
+`counterevidence_insufficient`，解释/支持材料不通过返回 `retrieval_insufficient`。
+这些状态会在报告审计中增加证据缺口，不改写模型原文，也不将审计字段当作在线决策。
+后续改写找到评分通过的材料可恢复充分度；默认总检索预算仍为3次。
+
+### 固定调查记忆
+
+新任务在创建时读取记忆，而不是每次 worker 执行时读取。记忆要求历史事件早于当前
+`as_of`，历史调查的服务端 `completed_at` 不晚于当前 `as_of`，且结构、引用和流程审计合格。
+任务快照保存实际选中的结构化条目、来源任务和结果摘要，并将其纳入 `snapshot_id`；
+模型只接收结构化条目，不接收本地来源标识或历史报告正文。失败重试复用同一记忆。
+历史结果缺少完成时间则不参与记忆；旧任务没有记忆字段时固定使用空记忆。
+结构合格的历史结论仍只是上下文，不是当前案件证据，也不代表经过语义核验。
 
 ## 兼容与边界
 

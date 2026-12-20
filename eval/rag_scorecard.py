@@ -106,36 +106,71 @@ def investigation_metrics(records):
     unsupported_rates = []
     gold_context_recall = []
     answer_relevance_proxy = []
+    from agent.rag.reporting import parse_investigation_report
+    counter_status_counts = {}
+    counter_material = []
     for row in records:
+        row = row if isinstance(row, dict) else {}
         report = row.get("investigation_report")
-        claim_audit = row.get("claim_evidence_audit") or {}
-        citation = row.get("knowledge_citation_audit") or {}
-        retrieval = row.get("retrieval_audit") or {}
-        support = row.get("claim_support_audit") or {}
-        report_valid.append(isinstance(report, dict))
-        citation_valid.append(citation.get("status") not in ("invalid_references",))
-        claims = claim_audit.get("claims") or []
+        report, _ = parse_investigation_report(json.dumps(report, ensure_ascii=False))
+        def audit(name):
+            value = row.get(name)
+            return value if isinstance(value, dict) else {}
+        claim_audit = audit("claim_evidence_audit")
+        citation = audit("knowledge_citation_audit")
+        retrieval = audit("retrieval_audit")
+        support = audit("claim_support_audit")
+        report_valid.append(report is not None)
+        citation_valid.append(
+            citation["status"] == "references_present"
+            if citation.get("status") in ("references_present", "invalid_references") else None)
+        claims = claim_audit.get("claims")
+        claims = claims if isinstance(claims, list) else []
+        expected_count = len(report["claims"]) if report else 0
+        audited = (expected_count > 0 and len(claims) == expected_count
+                   and claim_audit.get("claim_count") == expected_count
+                   and claim_audit.get("status") in
+                       ("structurally_grounded", "workflow_incomplete", "unsupported_claims")
+                   and all(isinstance(c, dict) and type(c.get("structurally_supported")) is bool
+                           and type(c.get("index")) is int for c in claims)
+                   and {c["index"] for c in claims} == set(range(expected_count)))
         structural_grounding.append(
-            _mean([bool(c.get("structurally_supported")) for c in claims])
-            if claims else None)
-        counter_complete.append(retrieval.get("outcome") not in
-                                ("counterevidence_incomplete", "retrieval_incomplete"))
-        support_claims = support.get("claims") or []
+            _mean([c["structurally_supported"] for c in claims]) if audited else None)
+        # v3 reports workflow completion separately from lexical sufficiency.
+        counter_status = retrieval.get("counterevidence_status")
+        known_counter = {"not_applicable", "not_checked", "incomplete", "completed_match",
+                         "completed_no_match", "completed_low_quality", "completed_ungraded"}
+        if counter_status not in known_counter:
+            counter_status = {
+                "not_used": "not_applicable", "counterevidence_not_checked": "not_checked",
+                "counterevidence_incomplete": "incomplete", "retrieval_incomplete": "incomplete",
+                "balanced": "completed_ungraded", "counterevidence_no_match": "completed_no_match",
+                "counterevidence_insufficient": "completed_low_quality",
+                "knowledge_gap": "not_checked", "exhausted_no_match": "not_checked",
+            }.get(retrieval.get("outcome"), "unknown")
+        counter_status_counts[counter_status] = counter_status_counts.get(counter_status, 0) + 1
+        counter_complete.append(counter_status.startswith("completed_")
+                                if counter_status not in ("unknown", "not_applicable") else None)
+        counter_material.append(counter_status == "completed_match"
+                                if counter_status in ("completed_match", "completed_no_match",
+                                                      "completed_low_quality") else None)
+        support_claims = support.get("claims")
+        support_claims = [c for c in support_claims if isinstance(c, dict)] if isinstance(support_claims, list) else []
         lexical_bridge.append(
-            _mean([c.get("status") != "no_lexical_bridge" for c in support_claims
-                   if c.get("knowledge_ids")])
-            if any(c.get("knowledge_ids") for c in support_claims) else None)
-        semantic_verified.append(bool(support.get("semantic_entailment_verified", False)))
-        count = claim_audit.get("claim_count", 0)
+            _mean([c["status"] == "semantic_review_required" for c in support_claims
+                   if c.get("knowledge_ids") and c.get("status") in
+                   ("no_lexical_bridge", "semantic_review_required")]))
+        semantic_verified.append(support.get("semantic_entailment_verified")
+                                 if type(support.get("semantic_entailment_verified")) is bool else None)
         unsupported_rates.append(
-            len(claim_audit.get("unsupported_claim_indexes", [])) / count if count else 0.0)
+            _mean([not c["structurally_supported"] for c in claims]) if audited else None)
 
         gold = row.get("gold_evidence_refs")
         if isinstance(gold, list) and gold:
             expected = {str(value).removeprefix("[K:").removesuffix("]") for value in gold}
             retrieved_ids = {
                 hit_id
-                for attempt in retrieval.get("attempts", [])
+                for attempt in (retrieval.get("attempts") or []) if isinstance(attempt, dict)
                 for hit_id in attempt.get("hit_ids", [])
                 if isinstance(hit_id, str)
             }
@@ -157,11 +192,20 @@ def investigation_metrics(records):
     return {
         "record_count": len(records),
         "report_parse_rate": _mean(report_valid),
-        "citation_reference_validity_rate": _mean(citation_valid),
+        "citation_reference_validity_rate": _mean(present(citation_valid)),
+        "citation_evaluated_record_count": len(present(citation_valid)),
+        "citation_evaluation_coverage": len(present(citation_valid)) / len(records),
         "structurally_grounded_claim_rate": _mean(present(structural_grounding)),
-        "counterevidence_workflow_complete_rate": _mean(counter_complete),
+        "structural_evaluated_record_count": len(present(structural_grounding)),
+        "structural_evaluation_coverage": len(present(structural_grounding)) / len(records),
+        "counterevidence_workflow_complete_rate": _mean(present(counter_complete)),
+        "counterevidence_evaluated_record_count": len(present(counter_complete)),
+        "counterevidence_evaluation_coverage": len(present(counter_complete)) / len(records),
+        "counterevidence_status_counts": counter_status_counts,
+        "counterevidence_lexical_sufficiency_rate": _mean(present(counter_material)),
         "knowledge_lexical_bridge_rate": _mean(present(lexical_bridge)),
-        "unsupported_claim_rate": _mean(unsupported_rates),
+        "structurally_unsupported_claim_rate": _mean(present(unsupported_rates)),
+        "aggregation_note": "Claim rates are macro averages over evaluated reports; missing audits and zero claims are not passes. No-citation records are not applicable to citation validity. Semantic correctness is not measured.",
         "gold_context_recall": _mean(gold_context_recall),
         "gold_context_recall_record_count": len(gold_context_recall),
         "answer_relevance_lexical_proxy": _mean(answer_relevance_proxy),
@@ -169,7 +213,8 @@ def investigation_metrics(records):
         "answer_relevance_note": (
             "Lexical query-to-claim coverage only; this is not a semantic relevance judge."
         ),
-        "semantic_entailment_verified_rate": _mean(semantic_verified),
+        "semantic_entailment_verified_rate": _mean(present(semantic_verified)),
+        "semantic_status_record_count": len(present(semantic_verified)),
         "semantic_entailment_note": (
             "Expected to remain 0 until an independently evaluated entailment/contradiction model is added."
         ),
@@ -251,7 +296,7 @@ def evaluate(investigations=None):
     contract = contract_fixture_metrics()
     generator = investigation_metrics(investigations or [])
     return {
-        "schema_version": 2,
+        "schema_version": 3,
         "interpretation": (
             "Retriever metrics use synthetic checked-in queries. Generator metrics are reported only "
             "when real investigation outputs are explicitly supplied. No metric here is fraud-model quality."

@@ -13,9 +13,15 @@ jobs:
       - name: Install runtime dependencies
         run: python -m pip install -r requirements.txt
       - name: Compile Python sources
-        run: python -m compileall -q agent serve.py
+        run: python -m compileall -q agent serve.py main.py
       - name: Risk-control architecture gates
         run: python eval/architecture_invariants.py
+      - name: Offline eval suite
+        run: python eval/run_eval.py --offline
+      - name: Audit regressions
+        run: python -m eval.audit_20260923
+      - name: CLI scope smoke
+        run: python eval/cli_smoke.py
       - name: Graph pipeline smoke
         run: python -m eval.graph_pipeline_smoke
       - name: Graph PIT and model adapter smoke
@@ -40,4 +46,5 @@ jobs:
           python -m eval.rag_poisoning_regressions
           python -m eval.adaptive_router_regressions
           python -m eval.investigation_memory_regressions
+          python -m eval.rag_scorecard_regressions
           python -m eval.rag_scorecard --gate --output out/rag_scorecard.json

@@ -58,6 +58,15 @@ class RAGQualityRegression(unittest.TestCase):
         self.assertEqual(result["no_lexical_bridge_claim_indexes"], [0])
         self.assertFalse(result["semantic_entailment_verified"])
 
+    def test_negation_overlap_is_never_promoted_to_semantic_support(self):
+        material = [{'title': '调试器检测', 'section': '能力边界',
+                     'text': '调试器命中不能单独证明欺诈。', 'caveats': '', 'applicability': ''}]
+        for statement in ('调试器命中不能单独证明欺诈。', '调试器命中已经证明欺诈。'):
+            with self.subTest(statement=statement):
+                screened = screen_claim(statement, material)
+                self.assertEqual(screened['status'], 'semantic_review_required')
+                self.assertFalse(screened['semantic_entailment_verified'])
+
 
 if __name__ == "__main__":
     unittest.main()

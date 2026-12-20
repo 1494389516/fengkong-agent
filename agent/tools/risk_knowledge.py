@@ -139,7 +139,9 @@ def get_event_evidence(event_id):
         missing = refs[:10]
     result = {'status': 'ok', 'event_id': event_id, 'decision_id': record.get('decision_id'),
             'event': event, 'recorded_decision': {k: record[k] for k in
-                ('action', 'reason', 'reasons', 'strategy_version', 'model_version', 'evaluated_at', 'degraded') if k in record},
+                ('action', 'reason', 'reasons', 'reason_codes', 'rules', 'hits',
+                 'policy_version', 'strategy_version', 'model_version',
+                 'model_score', 'combine_score', 'evaluated_at', 'degraded') if k in record},
             'sdk_observations': observations, 'missing_evidence_refs': missing,
             'omitted_evidence_count': max(0, len(refs) - 10),
             'limitations': ['SDK observations describe provenance and hardware; raw detection payload is not decoded by this tool.',

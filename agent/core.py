@@ -49,6 +49,20 @@ CASE_TOKEN_BUDGET = 60000
 MAX_RESPONSE_TOKENS = 2048
 
 
+def scope_identity(scope) -> Optional[tuple]:
+    """Canonical identity tuple for RequestScope isolation checks."""
+    if scope is None:
+        return None
+    return (
+        scope.principal,
+        scope.tenant,
+        scope.dataset,
+        tuple(sorted(scope.capabilities)),
+        tuple(sorted(getattr(scope, "levels", ()))),
+        scope.expires_at,
+    )
+
+
 def _extract_usage(resp) -> Dict[str, int]:
     """从一次 API 响应里抽 token 用量。兼容 DeepSeek 专有字段与 OpenAI 通用字段。
 
@@ -286,6 +300,16 @@ class Agent:
             if "case token budget exhausted" not in str(exc):
                 raise
 
+    def _detokenize_obj(self, obj: Any) -> Any:
+        """递归对解析后的工具参数值做反解,不破坏 JSON 结构和类型。"""
+        if isinstance(obj, str):
+            return self._tok.detokenize(obj)
+        if isinstance(obj, list):
+            return [self._detokenize_obj(v) for v in obj]
+        if isinstance(obj, dict):
+            return {k: self._detokenize_obj(v) for k, v in obj.items()}
+        return obj
+
     def _log_ask(self, question: str, answer: str, ask_usage: Dict[str, int],
                  tools_used: List[str], compacted: bool,
                  latency: Dict[str, Any], tool_times: List[tuple],
@@ -295,11 +319,12 @@ class Agent:
         if not self._run_log_enabled:
             return
         try:
+            safe_q = self._tok.tokenize(question) if (self._privacy and question) else question
             rec = {
                 "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                 "model": self.model,
                 "versioning": getattr(self, "_versions", {}),
-                "question": question,
+                "question": safe_q,
                 "answer": (answer or "")[:2000],
                 "tool_rounds": ask_usage["api_calls"],
                 "tools_used": tools_used,
@@ -359,13 +384,14 @@ class Agent:
                      and math.isfinite(scope.expires_at)
                      and scope.expires_at > time.time()
                      and isinstance(scope.capabilities, (tuple, list, frozenset))
-                     and all(isinstance(name, str) for name in scope.capabilities))
+                     and all(isinstance(name, str) for name in scope.capabilities)
+                     and isinstance(getattr(scope, "levels", ()), (tuple, list, frozenset))
+                     and all(isinstance(lvl, str) for lvl in getattr(scope, "levels", ())))
             if not valid:
                 self.reset()
                 self._scope_identity = None
                 raise PermissionError("missing or expired request scope identity")
-        identity = (scope.principal, scope.tenant, scope.dataset,
-                    tuple(sorted(scope.capabilities)), scope.expires_at) if scope else None
+        identity = scope_identity(scope)
         with _cap_mod.request_scope(scope, user_input), request_pack(getattr(self, "tool_pack", "analyst")):
             if scope is not None:
                 from .tools.datasource import data_dir
@@ -426,9 +452,11 @@ class Agent:
             self._accumulate(usage)
             self._charge_case(usage, estimate, extra['max_tokens'])
             if task is not None:
-                charged = usage['prompt'] + usage['completion']
-                # Missing usage cannot create free requests.
-                task['tokens'] += max(charged, prompt_bound + extra['max_tokens'])
+                # Missing usage cannot create free requests; when provider usage
+                # is present, charge actual tokens rather than worst-case byte bound.
+                charged = (usage['prompt'] + usage['completion'] if usage['prompt'] > 0
+                           else prompt_bound + extra['max_tokens'])
+                task['tokens'] += charged
                 if task['tokens'] > task['snapshot']['budget']['max_tokens']:
                     raise PermissionError("investigation token budget exceeded")
             latency["llm_ms"] += (time.monotonic() - _llm_t0) * 1000
@@ -456,16 +484,22 @@ class Agent:
             for tc in msg.tool_calls:
                 name = tc.function.name
                 args_str = tc.function.arguments or "{}"
-                if self._privacy:  # ⑦ LLM 传来的 token 参数反解成真值再执行
-                    args_str = self._tok.detokenize(args_str)
+                parse_error = None
                 try:
                     args = json.loads(args_str)
-                except json.JSONDecodeError:
+                except json.JSONDecodeError as exc:
                     args = {}
+                    parse_error = {"error": "invalid tool arguments JSON: %s" % exc}
+                else:
+                    if not isinstance(args, dict):
+                        args = {}
+                        parse_error = {"error": "tool arguments must be a JSON object"}
+                    elif self._privacy:  # ⑦ 解析后按值递归反解,避免破坏 JSON 结构或注入参数
+                        args = self._detokenize_obj(args)
                 if on_tool:
                     on_tool(name, args)
                 _tool_t0 = time.monotonic()
-                result = tools.dispatch(name, args)  # ② 限幅在 dispatch 内统一做
+                result = parse_error if parse_error is not None else tools.dispatch(name, args)  # ② 限幅在 dispatch 内统一做
                 tool_ms = (time.monotonic() - _tool_t0) * 1000
                 latency["tool_ms"] += tool_ms
                 tool_times.append((name, tool_ms))

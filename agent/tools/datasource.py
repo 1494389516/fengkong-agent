@@ -76,7 +76,18 @@ def event_snapshot_identity():
 
 _cache: Dict[Path, Tuple[int, Any]] = {}
 _cache_lock = threading.RLock()
-_io_lock = threading.RLock()
+_io_locks: Dict[str, threading.RLock] = {}
+_io_locks_guard = threading.Lock()
+
+
+def _path_lock(lock_path: Path) -> threading.RLock:
+    key = str(lock_path.resolve())
+    with _io_locks_guard:
+        lock = _io_locks.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _io_locks[key] = lock
+        return lock
 
 
 def data_dir() -> Path:
@@ -194,7 +205,7 @@ def file_lock(path: Path, *, mkdir: bool = True) -> Iterator[None]:
     if mkdir:
         path.parent.mkdir(parents=True, exist_ok=True)
     lock_path = path.parent / (path.name + ".lock")
-    with _io_lock:
+    with _path_lock(lock_path):
         lf = open(lock_path, "a+", encoding="utf-8")
         try:
             fcntl.flock(lf.fileno(), fcntl.LOCK_EX)

@@ -30,9 +30,9 @@ require("agent/control_plane.py",
         "baseline activation changed",
         "evidence digest binding required")
 require("serve.py",
-        'if self.path == "/reports"',
-        'if self.path == "/attestation/challenge"',
-        'elif self.path == "/attestation/enroll"')
+        'if req_path == "/reports"',
+        'if req_path == "/attestation/challenge"',
+        'elif req_path == "/attestation/enroll"')
 require("agent/graph_risk.py",
         "identity_trust",
         "server_bound",

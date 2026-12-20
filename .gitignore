@@ -1,4 +1,5 @@
 .DS_Store
+.venv/
 __pycache__/
 *.pyc
 .env
@@ -22,7 +23,6 @@ data/incidents.json
 data/feature_versions.json
 data/label_snapshots.json
 data/label_lineage.jsonl
-data/label_snapshots.json
 data/model_scores.json
 data/strategy_registry.json
 
@@ -34,3 +34,10 @@ data/strategy_registry.json
 # Verified runtime caches are deployment state
 data/*.lkg
 data/runtime_lkg_*.json
+
+content_guard/models/
+content_guard/data/raw/
+content_guard/data/processed/
+content_guard/adapters/
+content_guard/outputs/
+content_guard/.venv/

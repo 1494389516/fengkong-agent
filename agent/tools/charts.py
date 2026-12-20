@@ -28,7 +28,6 @@ from .monitor import account_monitor  # noqa: E402
 from .policy import active_policy  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-OUT = ROOT / "out" / "charts"
 
 # chart_cohort_features 的特征列(列名与 featurelib.batch_features 对齐)
 FEATURE_COLS = ["event_count", "distinct_ip", "distinct_device", "coupon_claims",
@@ -160,7 +159,7 @@ def _draw_profile_header(ax, uid, feats, verdict):
     # 行为路径:会话级序列签名(套现/盗号/bot 各有语法),直奔下单的间隔单独点名
     bp = behavior_paths(uid)
     if bp.get("found"):
-        path_txt = " | ".join("%s(%d 次)" % (p["path"], p["count"])
+        path_txt = " | ".join(_t("%s(%d 次)", "%s(%dx)") % (p["path"], p["count"])
                               for p in bp["top_paths"][:3])
         l2o = bp.get("login_to_order_min_seconds")
         if l2o is not None:

@@ -213,26 +213,28 @@ def _dataset_key() -> Tuple[str, int]:
     return (str(p), p.stat().st_mtime_ns)
 
 
-def _all_account_features() -> List[Dict]:
+def _all_account_features(as_of_ts: Optional[float] = None) -> List[Dict]:
     """全量账号的特征 dict 列表,按数据集 (路径, mtime) 缓存。"""
     _validate_runtime_catalog()
-    key = _dataset_key()
-    hit = _pop_cache.get("feats")
-    if hit and hit[0] == key:
-        return hit[1]
-    uids = sorted({e["uid"] for e in load_events()})
-    feats = [account_features(u) for u in uids]
-    _pop_cache["feats"] = (key, feats)
+    if as_of_ts is None:
+        key = _dataset_key()
+        hit = _pop_cache.get("feats")
+        if hit and hit[0] == key:
+            return hit[1]
+    uids = sorted({e["uid"] for e in load_events(as_of_ts=as_of_ts)})
+    feats = [account_features(u, as_of_ts=as_of_ts) for u in uids]
+    if as_of_ts is None:
+        _pop_cache["feats"] = (key, feats)
     return feats
 
 
-def feature_values(feature: str) -> List[float]:
+def feature_values(feature: str, as_of_ts: Optional[float] = None) -> List[float]:
     """某特征的全量账号取值(升序,跳过缺失)。"""
-    return sorted(v for f in _all_account_features()
+    return sorted(v for f in _all_account_features(as_of_ts=as_of_ts)
                   if (v := f.get(feature)) is not None)
 
 
-def population_baseline() -> Dict[str, Dict[str, float]]:
+def population_baseline(as_of_ts: Optional[float] = None) -> Dict[str, Dict[str, float]]:
     """人群基线:各特征的稳健分位数与 MAD。样本量太小时(n<2)该特征跳过,
     n 随结果返回 —— 小样本上的分位数没有推导价值,调用方要看着 n 用。
 
@@ -244,7 +246,7 @@ def population_baseline() -> Dict[str, Dict[str, float]]:
     (统计核心 eval 层钉着)。"""
     out = {}
     for feat in BASELINE_FEATURES:
-        vals = feature_values(feat)
+        vals = feature_values(feat, as_of_ts=as_of_ts)
         if len(vals) < 2:
             continue
         qs = statistics.quantiles(vals, n=1000, method="inclusive")
