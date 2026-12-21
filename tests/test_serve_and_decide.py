@@ -78,10 +78,12 @@ class ServeValidationAndRoutingTests(unittest.TestCase):
                 thread.start()
                 try:
                     # Query string on GET /health must route properly
-                    with urllib.request.urlopen(f"http://127.0.0.1:{port}/health?check=1", timeout=5) as resp:
+                    with mock.patch("agent.tools.ensure_loaded", side_effect=AssertionError("offline registry loaded")), \
+                            urllib.request.urlopen(f"http://127.0.0.1:{port}/health?check=1", timeout=5) as resp:
                         self.assertEqual(resp.status, 200)
                         body = json.loads(resp.read().decode("utf-8"))
                         self.assertTrue(body.get("ok"))
+                        self.assertEqual(body["readiness"], "not_checked")
 
                     # Missing auth on POST /decide returns 401
                     payload = json.dumps(self._valid_event(event_id="evt-qs-1", ts=time.time())).encode("utf-8")

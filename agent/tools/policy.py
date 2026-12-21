@@ -223,9 +223,11 @@ def overrides_key():
     return tuple(sorted(_overrides().items()))
 
 
-def latest_baseline_snapshot():
+def latest_baseline_snapshot(as_of_ts: Optional[float] = None):
     """最近一个带基线快照的版本,漂移告警的参照。(版本号, 快照) 或 (None, None)。"""
     for v in reversed(_versions()):
+        if as_of_ts is not None and v["effective_from"] > as_of_ts:
+            continue
         if v.get("baseline_snapshot"):
             return v["version"], v["baseline_snapshot"]
     return None, None

@@ -1,5 +1,7 @@
 """Regression tests for advisory query routing, tool pack locking, and dispatch guards."""
 import threading
+import time
+from dataclasses import replace
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -8,6 +10,7 @@ from agent import tools
 from agent.core import Agent
 from agent.rag.router import route_query, suggest_pack
 from agent.tools import packs
+from agent.tools.capability import RequestScope
 
 
 class RouterAndPacksTests(unittest.TestCase):
@@ -95,6 +98,33 @@ class RouterAndPacksTests(unittest.TestCase):
         ag.ask("调整封禁规则阈值和策略")
         self.assertEqual(ag._case_routed_pack, "strategy")
         self.assertNotEqual(seen_tool_sets[0], seen_tool_sets[2])
+
+    @mock.patch("agent.tools.datasource.data_dir", return_value="/test")
+    def test_scope_changes_reset_history_route_and_trajectory(self, _data_dir):
+        base = RequestScope("alice", "tenant", "dataset", ("account_profile",), time.time() + 600)
+        for field, value in [("principal", "bob"), ("tenant", "other"), ("dataset", "new"),
+                             ("capabilities", ()), ("expires_at", base.expires_at + 60)]:
+            with self.subTest(field=field):
+                ag, _ = self._make_stub_agent()
+                ag.ask("排查共享设备团伙关联关系", scope=base)
+                old_id = ag._case_id
+                ag.ask("继续", scope=base)
+                self.assertEqual(ag._case_id, old_id)
+                self.assertEqual(ag._case_routed_pack, "graph")
+                ag.ask("调整封禁规则阈值和策略", scope=replace(base, **{field: value}))
+                self.assertNotEqual(ag._case_id, old_id)
+                self.assertEqual(ag._trajectory["run_id"], ag._case_id)
+                self.assertEqual(ag._case_routed_pack, "strategy")
+                self.assertEqual([m["role"] for m in ag.messages], ["system", "user", "assistant"])
+
+    def test_expired_scope_clears_case_before_model_call(self):
+        ag, calls = self._make_stub_agent()
+        ag.ask("排查共享设备团伙关联关系")
+        with self.assertRaises(PermissionError):
+            ag.ask("继续", scope=RequestScope("alice", "tenant", "dataset", (), time.time() - 1))
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(ag.messages), 1)
+        self.assertIsNone(ag._case_routed_pack)
 
     def test_agent_set_pack_overrides_auto_route(self):
         ag, _ = self._make_stub_agent(auto_route=True, tool_pack="analyst")

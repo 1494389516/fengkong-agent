@@ -64,7 +64,7 @@ python3 serve.py --port 8080
 服务提供以下接口：
 
 - `POST /decide`：执行风险判定，事件必须含唯一 `event_id`；
-- `GET /health`：查看服务及生产就绪状态；
+- `GET /health`：存活探针。非 scoped 模式下 readiness 返回 not_checked，完整就绪检查使用 production_readiness_check 工具；
 - `GET /brief`：获取值班摘要。
 
 `/brief` 与 `/decide` 须带 `Authorization: Bearer $FK_SERVE_TOKEN`；
