@@ -60,7 +60,7 @@ def _freshness(events: List[Dict], as_of_ts: float = None) -> Dict:
 
 def _distribution(as_of_ts: float = None) -> Dict:
     cur = population_baseline(as_of_ts=as_of_ts)
-    snap_version, snap = latest_baseline_snapshot()
+    snap_version, snap = latest_baseline_snapshot(as_of_ts=as_of_ts)
     if snap is None:
         return {"level": "ok", "note": "无基线快照,分布漂移不可比(n/a)",
                 "snapshot_version": None}

@@ -354,10 +354,10 @@ class Handler(BaseHTTPRequestHandler):
                 return
             from agent.engine import engine_status
             from agent.tools.policy import active_policy
-            from agent.tools.readiness import _readiness
+            # Full readiness loads the offline Agent registry. Keep liveness independent.
             self._json(200, {"ok": True, "policy_version": active_policy()["_version"],
                              "engine": engine_status()["mode"],
-                             "readiness": _readiness()["overall"]})
+                             "readiness": "not_checked"})
         elif req_path == "/brief":
             if not self._require_auth():
                 return

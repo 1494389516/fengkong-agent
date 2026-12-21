@@ -12,5 +12,7 @@ jobs:
           python-version: "3.12"
       - name: Compile runtime and operational sources
         run: python -m compileall -q agent scripts tests main.py serve.py
+      - name: Install runtime dependencies
+        run: python -m pip install -r requirements.txt
       - name: Run minimal regression tests
         run: python -m unittest discover -s tests -v

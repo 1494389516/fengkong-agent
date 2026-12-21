@@ -39,6 +39,26 @@ class DatasourceAndPITTests(unittest.TestCase):
             lines = [json.loads(line) for line in target.read_text(encoding="utf-8").splitlines() if line.strip()]
             self.assertEqual(len(lines), 60)
 
+    def test_distribution_uses_only_effective_snapshots(self):
+        events = [dict(uid=u, ts=800, recorded_at=800, type="login",
+                       ip="203.0.113.1", device_id="d") for u in ("a", "b")]
+        versions = [dict(version=i, effective_from=t, values={},
+                         baseline_snapshot={"event_count": {"p50": n}})
+                    for i, t, n in [(1, 900, 1), (2, 1100, 10)]]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"FK_DATA_DIR": tmp}):
+            os.environ.pop("FK_AUTH_CONFIG", None)
+            for name, rows in [("events_sample", events), ("thresholds", versions), ("blacklist", [])]:
+                (Path(tmp) / (name + ".json")).write_text(json.dumps(rows), encoding="utf-8")
+            datasource.invalidate_cache()
+            self.addCleanup(datasource.invalidate_cache)
+            for cutoff, version, level in [(899, None, "ok"), (900, 1, "ok"),
+                                           (1000, 1, "ok"), (1100, 2, "warn"), (None, 2, "warn")]:
+                with self.subTest(cutoff=cutoff):
+                    report = feature_health.feature_health_check(as_of_ts=cutoff)
+                    shift = report["checks"]["distribution_shift"]
+                    self.assertEqual(shift["snapshot_version"], version)
+                    self.assertEqual(shift["level"], level)
+
     def test_feature_health_check_respects_as_of_ts_no_future_leak(self):
         cutoff = 1_700_000_000.0
         events = [
