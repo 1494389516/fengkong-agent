@@ -114,7 +114,8 @@ def recent_decisions(limit=RECONCILE_WINDOW):
     finally:
         db.close()
     records = [json.loads(row[0]) for row in reversed(rows)]
-    return [{**r, "uid": r["event"].get("uid"), "ts": r["event"].get("ts")} for r in records]
+    return [{**r, "uid": r["event"].get("uid"), "ts": r["event"].get("ts"),
+             "_online": True} for r in records]
 
 
 def decide(event, operator, compute, *, scope, source_kind, received_at, prepare=None):

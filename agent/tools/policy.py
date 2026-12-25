@@ -18,6 +18,7 @@
   也不得缓存"文件不存在"(审批新建文件后同进程要立刻读到)。
 - 模块级依赖只允许 stdlib + datasource:rules 每事件热路径经过这里,禁 pandas。
 """
+import contextlib
 import contextvars
 import hashlib
 import json
@@ -129,6 +130,20 @@ _enabled_rules_var: contextvars.ContextVar[Optional[Tuple[str, ...]]] = (
     contextvars.ContextVar("fk_enabled_rules", default=None))
 
 
+_replay_version_var: contextvars.ContextVar[Optional[int]] = (
+    contextvars.ContextVar("fk_policy_replay_version", default=None))
+
+
+@contextlib.contextmanager
+def replay_version(version: int):
+    """用判定记录里的 policy 版本重放;迟到事件的 ts 推不出当时实际用的版本。"""
+    token = _replay_version_var.set(version)
+    try:
+        yield
+    finally:
+        _replay_version_var.reset(token)
+
+
 def _overrides() -> Dict[str, Any]:
     cur = _overrides_var.get()
     return cur if cur is not None else {}
@@ -156,14 +171,21 @@ def active_policy(as_of_ts: Optional[float] = None) -> Dict:
         return p
     p: Dict = dict(DEFAULTS)
     p["_version"] = 0
+    pinned = _replay_version_var.get()
     for v in _versions():  # 升序累积:每个版本的 values 是相对前版的变更集
-        if as_of_ts is None or v["effective_from"] <= as_of_ts:
+        if pinned is not None and p["_version"] == pinned:
+            break
+        if pinned is not None or as_of_ts is None or v["effective_from"] <= as_of_ts:
             p.update(v["values"])
             p["_version"] = v["version"]
     ov = _overrides()
     p["_overridden"] = bool(ov)
     p.update(ov)
     return p
+
+
+def known_version(version) -> bool:
+    return version == 0 or any(v["version"] == version for v in _versions())
 
 
 def snapshot_at_version(version: int) -> Dict[str, Any]:

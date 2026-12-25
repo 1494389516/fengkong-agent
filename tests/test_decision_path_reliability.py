@@ -190,6 +190,33 @@ class OnlineReconcileTests(DecisionPathCase):
         self.write("decisions_log", {"decisions": [{"uid": "u1", "ts": 1, "action": "pass"}]})
         self.assertEqual(reconcile.reconcile()["compared"], 1)
 
+    def test_remote_decisions_are_compared_with_the_local_simulator(self):
+        os.environ["FK_ENGINE_DRYRUN_URL"] = self.remote(0, {"action": "pass"})
+        self.assertEqual(self.decide("e1", device_id="emu")["action"], "pass")
+        self.decide("e2", uid="u2")
+        result = reconcile.reconcile()
+        self.assertEqual((result["compared"], result["agree"]), (2, 1))
+        self.assertEqual(result["mismatches"][0]["local"], "reject")
+        self.assertFalse(result["trusted"])
+
+    def test_file_log_with_decision_ids_is_matched_to_events(self):
+        self.write("events_sample", [{"uid": "u1", "ts": 1, "type": "login"}])
+        self.write("decisions_log", {"decisions": [
+            {"decision_id": "d1", "uid": "u1", "ts": 1, "action": "pass"}]})
+        self.assertEqual(reconcile.reconcile()["compared"], 1)
+
+    def test_delayed_event_replays_the_recorded_policy(self):
+        now = time.time()
+        versions = [{"version": 1, "effective_from": 0, "values": {}},
+                    {"version": 2, "effective_from": now - 5, "values": {"r003_high_amount": 100}}]
+        self.write("thresholds", versions)
+        self.assertEqual(self.decide("late", type="order", amount=500, ts=now - 60)["action"], "review")
+        versions.append({"version": 3, "effective_from": time.time(),
+                         "values": {"r003_high_amount": 9999}})
+        self.write("thresholds", versions)
+        result = reconcile.reconcile()
+        self.assertEqual((result["compared"], result["agree"]), (1, 1))
+
     def test_frozen_snapshot_does_not_read_live_decisions(self):
         self.decide("e1")
         with event_snapshot([], "frozen"):

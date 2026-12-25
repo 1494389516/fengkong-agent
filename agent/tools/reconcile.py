@@ -21,7 +21,7 @@ from typing import Dict, Optional
 
 from . import tool
 from .datasource import data_dir, load_accounts, load_decisions, load_events
-from .policy import active_policy
+from .policy import active_policy, known_version, replay_version
 from .rules import rule_eval
 
 QUEUE_CAUSES = ("policy_sync_lag", "sim_bug", "data_lag", "known_diff", "other")
@@ -62,8 +62,8 @@ def _online_versions():
             "%s %s" % (champion["name"], champion["version"]) if champion.get("name") else None)
 
 
-def _online_replay_policy(record, versions, bundled) -> Optional[bool]:
-    """在线判定该用哪种口径重放:True=当前策略,False=按时点回放,None=不可比。
+def _online_replay_version(record, versions, bundle):
+    """重放该在线判定应使用的 policy 版本;None=不可比。
 
     降级判定不代表生产口径;策略/模型换版后旧口径无法还原。硬比会把正常发布
     误报成模拟器失信。"""
@@ -75,25 +75,29 @@ def _online_replay_policy(record, versions, bundled) -> Optional[bool]:
     used_model = record.get("expected_model_version") or record.get("model_version")
     if used_strategy != strategy or used_model != model:
         return None
-    if remote:
-        return bool(strategy)
-    if record.get("policy_version") == policy:
-        return True
-    return None if bundled or strategy else False
+    if bundle is not None:
+        used = ((record.get("runtime_bundle_versions") or {}).get("policy") if remote
+                else record.get("policy_version"))
+        return policy if used == policy else None
+    if remote:  # 引擎的版本号不属于本地版本表,取判定时刻的本地镜像版本
+        return active_policy(record["event"]["received_at"])["_version"]
+    used = record.get("policy_version")
+    return used if known_version(used) else None
 
 
 def _replay_online(decisions):
     """逐条重放在线判定,历史取数与判定时同一条 SQL。产出 (record, local 或 None)。"""
+    from ..engine import simulate_local
     from ..runtime_bundle import current_bundle
     from ..storage import online_reader
     from .datasource import account_evidence_reader
     from .online_store import account_history
-    versions, bundled = _online_versions(), current_bundle() is not None
+    versions, bundle = _online_versions(), current_bundle()
     db = online_reader()
     try:
         for d in decisions:
-            use_current = _online_replay_policy(d, versions, bundled)
-            if use_current is None:
+            version = _online_replay_version(d, versions, bundle)
+            if version is None:
                 yield d, None
                 continue
             event = {k: v for k, v in d["event"].items() if k != "_source_ts"}
@@ -101,8 +105,8 @@ def _replay_online(decisions):
             def read(uid, as_of, window, d=d, event=event):
                 return account_history(db, d["tenant_id"], d["app_id"], uid, as_of,
                                        window, event["received_at"])
-            with account_evidence_reader(read):
-                local = rule_eval(event, use_current_policy=use_current)
+            with account_evidence_reader(read), replay_version(version):
+                local = simulate_local(event, use_current_policy=True)
             yield d, None if local.get("degraded") else local
     finally:
         db.close()
@@ -127,7 +131,7 @@ def _reconcile() -> Optional[Dict]:
     decisions = load_decisions()
     if decisions is None:
         return None
-    online = bool(decisions) and "decision_id" in decisions[0]
+    online = bool(decisions) and bool(decisions[0].get("_online"))
     key = _state_key()
     if online:
         from ..runtime_bundle import current_bundle

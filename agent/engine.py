@@ -747,6 +747,14 @@ def _bound_model_score(uid, event):
     return _model_score_local(uid), None
 
 
+def simulate_local(event, use_current_policy=False):
+    """只跑本地模拟器。对账要拿它去比生产判定,不能再去问生产引擎。"""
+    from .runtime_bundle import request_bundle
+    with request_bundle():
+        return annotate_decision(_local_eval(event, use_current_policy, _active_strategy(),
+                                             copy.deepcopy(_champion())))
+
+
 def evaluate_event(event, use_current_policy=False):
     from .runtime_bundle import request_bundle
     with request_bundle():
