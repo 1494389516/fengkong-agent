@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from . import tool
 from .blacklist import active_records
-from .datasource import load_accounts
+from .datasource import dataset_file_present, load_accounts
 from .featurelib import account_features
 from .intel import device_info
 from .policy import active_policy
@@ -277,6 +277,7 @@ def _local_rule_eval(event: Dict[str, Any], use_current_policy: bool = False,
             if active_records(dim, val, as_of, lists=("black",)):
                 white_conflict = True
 
+    missing_data: Dict[str, str] = {}
     gray_hit = False
     if _on("R001"):
         for dim, val in (("uid", uid), ("ip", ip), ("device_id", device_id)):
@@ -301,6 +302,9 @@ def _local_rule_eval(event: Dict[str, Any], use_current_policy: bool = False,
     # 关掉某开关的影响用 shadow_backtest 覆盖 r006_reject_rooted=0 量化。
     # ------------------------------------------------------------------
     if device_id and _on("R006"):
+        if (any(p[k] for k in P.SWITCH_KEYS)
+                and not dataset_file_present("device_intel.json")):
+            missing_data["device_intel"] = "R006"
         dinfo = device_info(device_id)
         fp_hits = []
         if p["r006_reject_emulator"] and dinfo.get("is_emulator"):
@@ -365,6 +369,9 @@ def _local_rule_eval(event: Dict[str, Any], use_current_policy: bool = False,
     #   高分不拦零成本动作(领券留给行为规则),只在有资损的下单环节加闸。
     # ------------------------------------------------------------------
     if event_type == "order" and amount is not None and as_of is not None:
+        if ((_on("R004") and amount >= p["r004_min_amount"]) or _on("R005")) \
+                and not dataset_file_present("accounts.json"):
+            missing_data["accounts"] = "R004/R005"
         acct = load_accounts().get(uid)
         if acct:
             age = as_of - acct["registered_at"]
@@ -389,6 +396,12 @@ def _local_rule_eval(event: Dict[str, Any], use_current_policy: bool = False,
         "features_snapshot": feats,
     }
     apply_combine(result, p)
+    if missing_data:
+        from ..engine import _component
+        for name in missing_data:
+            _component(result, name, "unavailable", "dataset_missing", True)
+        result["unevaluated_rules"] = sorted(missing_data.values())
+        result["reason_codes"] = ["RULE_DATA_UNAVAILABLE"]
     if white:
         result["whitelist"] = {"records": white, "applied": not white_conflict}
         if white_conflict:

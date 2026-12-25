@@ -101,6 +101,10 @@ def _compute(event: dict, operator: str) -> dict:
     source_ts = event.get("_source_ts")
     evaluation_event = {k: v for k, v in event.items() if k != "_source_ts"}
     r = rule_eval(evaluation_event, use_current_policy=True)
+    # 必需数据缺失时规则没有真正评估,不能把"没查"当成"没命中"放行。
+    if r["action"] == "pass" and "RULE_DATA_UNAVAILABLE" in (r.get("reason_codes") or []):
+        r["action"] = "review"
+        r["escalate_to_human"] = True
     logged_event = dict(evaluation_event)
     if source_ts is not None:
         logged_event["source_ts"] = source_ts

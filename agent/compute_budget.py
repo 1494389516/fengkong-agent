@@ -5,12 +5,18 @@ SQLite write-lock waiting. The semaphore is per process, not a fleet quota.
 """
 import contextvars
 import json
+import math
+import os
 import sqlite3
 import threading
 import time
 from contextlib import contextmanager
 
 from .compute_admission import DEFAULT_CONTRACT, validate_contract
+
+EXTERNAL_BUDGET_ENV = 'FK_ENGINE_EXTERNAL_BUDGET_MS'
+DEFAULT_EXTERNAL_BUDGET_MS = 1000.0
+MAX_EXTERNAL_BUDGET_MS = 5000.0
 
 _current = contextvars.ContextVar('feature_compute_budget', default=None)
 _slots = threading.BoundedSemaphore(16)
@@ -21,14 +27,43 @@ class ComputeBudgetExceeded(RuntimeError):
     pass
 
 
+def external_limit_seconds():
+    """Cumulative remote-call allowance per decision, held under the write lock."""
+    try:
+        value = float(os.environ.get(EXTERNAL_BUDGET_ENV) or DEFAULT_EXTERNAL_BUDGET_MS)
+    except ValueError:
+        value = DEFAULT_EXTERNAL_BUDGET_MS
+    if not math.isfinite(value) or value <= 0:
+        value = DEFAULT_EXTERNAL_BUDGET_MS
+    return min(value, MAX_EXTERNAL_BUDGET_MS) / 1000
+
+
 class Budget:
     def __init__(self, contract):
         self.contract = validate_contract(contract)
-        self.deadline = time.monotonic() + contract['deadline_ms'] / 1000
+        self.external_limit = external_limit_seconds()
+        self.external_seconds = 0.0
+        self.deadline = self.now() + contract['deadline_ms'] / 1000
         self.calls = 0
 
+    def now(self):
+        """Feature clock: time spent waiting on external services is excluded."""
+        return time.monotonic() - self.external_seconds
+
+    @contextmanager
+    def external_call(self, timeout):
+        """Charge a remote call to its own cumulative allowance, not feature time."""
+        remaining = self.external_limit - self.external_seconds
+        if remaining <= 0:
+            raise TimeoutError('external_call_budget')
+        started = time.monotonic()
+        try:
+            yield min(timeout, remaining)
+        finally:
+            self.external_seconds += time.monotonic() - started
+
     def check(self):
-        if time.monotonic() >= self.deadline:
+        if self.now() >= self.deadline:
             raise ComputeBudgetExceeded('feature_deadline')
 
     def account(self, rows):
@@ -56,7 +91,7 @@ def feature_budget(contract=None):
                 for key, value in limits.items():
                     if type(value) is int and key != 'version':
                         active.contract[key] = min(active.contract[key], value)
-                active.deadline = min(active.deadline, time.monotonic() + limits['deadline_ms'] / 1000)
+                active.deadline = min(active.deadline, active.now() + limits['deadline_ms'] / 1000)
             active.check()
             yield active
             active.check()
@@ -119,7 +154,7 @@ def sql_budget(db):
         with db.raw.transaction():
             previous = db.raw.execute('SHOW statement_timeout').fetchone()[0]
             db.raw.execute("SELECT set_config('statement_timeout', %s, true)",
-                           (str(max(1, int((budget.deadline-time.monotonic())*1000))),))
+                           (str(max(1, int((budget.deadline-budget.now())*1000))),))
             try:
                 with db.raw.transaction():
                     yield
@@ -133,7 +168,7 @@ def sql_budget(db):
     def progress():
         nonlocal steps
         steps += 100
-        return int(steps >= budget.contract['max_sql_steps'] or time.monotonic() >= budget.deadline)
+        return int(steps >= budget.contract['max_sql_steps'] or budget.now() >= budget.deadline)
     db.set_progress_handler(progress, 100)
     try:
         yield

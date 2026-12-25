@@ -164,6 +164,10 @@ flowchart TB
 
 判定路径每次调用重新解析，优先级依次是：what-if 覆盖生效时永远走本地，因为假想阈值不该拿去对账；配置了 `FK_ENGINE_DRYRUN_URL` 时远程 dry-run 优先，调用失败则降级并标记；两者都不成立时使用本地 `local_rules`。
 
+在线判定所需的 `device_intel.json`（R006）或 `accounts.json`（R004/R005）整个文件缺失时，结果标记 `degraded` 和 `RULE_DATA_UNAVAILABLE`，原本的 `pass` 改为 `review`。确实没有数据时应放置空对象 `{}`，或在策略中关闭对应规则。
+
+对账优先读取在线库最近 1000 条判定，没有在线判定时读取 `decisions_log.json`。降级判定以及策略或模型已换版的旧判定不可比，计入 `skipped_decisions`。
+
 对账方向容易记反：`reconcile` 不是用生产日志校准 agent，而是拿 agent 的本地模拟去比生产日志。不一致率超过 `max_sim_mismatch_rate` 时，`rule_backtest`、`shadow_backtest` 和 `threshold_calibrate` 的返回会自动附上失信标记——模拟器失准时，用它算出的指标不能作为变更依据。
 
 生产接入方式见 [DEPLOY.md](DEPLOY.md)。
@@ -235,6 +239,7 @@ Agent 的 token 预算按 `reset()` 划分案例：默认每案例累计 60,000 
 | `FK_AGENT_RUN_LOG=1` | 记录 Agent 运行指标 |
 | `FK_ENGINE_DRYRUN_URL` | 配置外部决策引擎试算接口 |
 | `FK_ENGINE_DRYRUN_TIMEOUT` | 设置决策引擎调用超时 |
+| `FK_ENGINE_EXTERNAL_BUDGET_MS` | 单次判定内远程引擎与模型调用的累计等待上限,默认 1000,最大 5000;不占用特征计算的 50 ms |
 | `FK_ENGINE_MODEL_URL` | 配置模型评分服务 |
 | `FK_FEATURE_ONLINE_MODULE` | 注入在线特征实现 |
 | `FK_TOOL_PACK` | 选择工具包，默认 `analyst` |

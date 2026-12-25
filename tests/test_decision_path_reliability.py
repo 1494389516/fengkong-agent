@@ -1,0 +1,200 @@
+"""Missing rule data, remote-call budgets and online reconciliation."""
+import json
+import os
+import tempfile
+import threading
+import time
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
+
+import serve
+from agent import engine
+from agent.compute_budget import ComputeBudgetExceeded, feature_budget
+from agent.tools import reconcile
+from agent.tools.datasource import event_snapshot, load_decisions
+from agent.tools.rules import rule_eval
+
+EMULATOR = {"emu": {"is_emulator": True}}
+
+
+class DecisionPathCase(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.data = Path(tmp.name)
+        for name, value in (("blacklist", []), ("thresholds", []), ("accounts", {}),
+                            ("device_intel", EMULATOR)):
+            self.write(name, value)
+        patcher = mock.patch.dict(os.environ, {
+            "FK_DATA_DIR": tmp.name, "FK_SERVE_LOG_PATH": str(self.data / "log.jsonl")})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for name in ("FK_AUTH_CONFIG", "FK_ENGINE_DRYRUN_URL", "FK_ENGINE_MODEL_URL"):
+            os.environ.pop(name, None)
+        engine.reset_circuit()
+        self.addCleanup(engine.reset_circuit)
+        reconcile._cache.clear()
+        self.addCleanup(reconcile._cache.clear)
+
+    def write(self, name, value):
+        (self.data / (name + ".json")).write_text(json.dumps(value), encoding="utf-8")
+
+    def decide(self, event_id, uid="u1", **fields):
+        now = time.time()
+        event = {"event_id": event_id, "uid": uid, "type": "login", "ts": now, **fields}
+        return serve._decide(event, received_at=now, source_kind="business")
+
+    def remote(self, delay, body):
+        class Remote(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                time.sleep(delay)
+                raw = json.dumps(body).encode()
+                try:
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+                except OSError:
+                    pass
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Remote)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return "http://127.0.0.1:%d/" % server.server_port
+
+
+class MissingRuleDataTests(DecisionPathCase):
+    def test_missing_device_intel_reviews_instead_of_passing(self):
+        self.assertEqual(self.decide("e1", device_id="emu")["action"], "reject")
+        (self.data / "device_intel.json").unlink()
+        result = self.decide("e2", device_id="emu")
+        self.assertEqual(result["action"], "review")
+        self.assertTrue(result["degraded"])
+        self.assertTrue(result["escalate_to_human"])
+        self.assertIn("RULE_DATA_UNAVAILABLE", result["reason_codes"])
+        self.assertEqual(result["components"]["device_intel"]["status"], "unavailable")
+
+    def test_missing_accounts_only_affects_orders(self):
+        (self.data / "accounts.json").unlink()
+        self.assertEqual(self.decide("e1")["action"], "pass")
+        order = self.decide("e2", type="order", amount=50)
+        self.assertEqual((order["action"], order["degraded"]), ("review", True))
+
+    def test_empty_file_and_unknown_device_are_not_missing(self):
+        self.write("device_intel", {})
+        result = self.decide("e1", device_id="emu")
+        self.assertEqual((result["action"], result["degraded"]), ("pass", False))
+
+    def test_disabled_rule_does_not_need_its_data(self):
+        (self.data / "device_intel.json").unlink()
+        self.write("thresholds", [{"version": 1, "effective_from": 0, "values": {
+            "r006_reject_emulator": 0, "r006_reject_rooted": 0, "r006_reject_hook": 0}}])
+        self.assertFalse(self.decide("e1", device_id="emu")["degraded"])
+
+    def test_offline_evaluation_reports_but_keeps_action(self):
+        (self.data / "device_intel.json").unlink()
+        self.write("events_sample", [])
+        result = rule_eval({"uid": "u1", "device_id": "emu", "type": "login", "ts": 1})
+        self.assertEqual((result["action"], result["degraded"]), ("pass", True))
+
+
+class RemoteBudgetTests(DecisionPathCase):
+    def test_remote_engine_slower_than_feature_deadline_is_used(self):
+        os.environ["FK_ENGINE_DRYRUN_URL"] = self.remote(
+            0.15, {"action": "reject", "hits": [], "policy_version": "p"})
+        result = self.decide("e1")
+        self.assertEqual((result["action"], result["degraded"]), ("reject", False))
+
+    def test_remote_model_slower_than_feature_deadline_is_used(self):
+        self.write("model_registry", [{"name": "m", "version": "1", "status": "champion"}])
+        os.environ["FK_ENGINE_MODEL_URL"] = self.remote(
+            0.15, {"score": 0.99, "model_version": "m 1"})
+        result = self.decide("e1")
+        self.assertEqual((result["action"], result["rules"], result["degraded"]),
+                         ("reject", ["R007"], False))
+
+    def test_external_budget_bounds_wait_and_falls_back_to_local_rules(self):
+        os.environ["FK_ENGINE_DRYRUN_URL"] = self.remote(
+            1.0, {"action": "pass", "hits": [], "policy_version": "p"})
+        with mock.patch.dict(os.environ, {"FK_ENGINE_EXTERNAL_BUDGET_MS": "100"}):
+            started = time.monotonic()
+            result = self.decide("e1", device_id="emu")
+        self.assertLess(time.monotonic() - started, 0.8)
+        self.assertEqual((result["action"], result["rules"], result["degraded"]),
+                         ("reject", ["R006"], True))
+
+    def test_external_budget_is_cumulative_and_feature_deadline_still_applies(self):
+        with mock.patch.dict(os.environ, {"FK_ENGINE_EXTERNAL_BUDGET_MS": "60"}):
+            with feature_budget() as budget:
+                with budget.external_call(10) as timeout:
+                    self.assertLessEqual(timeout, 0.06)
+                    time.sleep(0.07)
+                budget.check()
+                with self.assertRaises(TimeoutError):
+                    with budget.external_call(10):
+                        pass
+        with self.assertRaises(ComputeBudgetExceeded):
+            with feature_budget():
+                time.sleep(0.07)
+
+
+class OnlineReconcileTests(DecisionPathCase):
+    def test_online_decisions_are_reconciled(self):
+        # 频控规则依赖历史:重放必须取到与判定时相同的账号事件。
+        actions = [self.decide("c%d" % i, type="coupon_claim")["action"] for i in range(12)]
+        self.assertIn("review", actions)
+        self.decide("d1", uid="u2", device_id="emu")
+        result = reconcile.reconcile()
+        self.assertEqual((result["compared"], result["agree"], result["skipped_decisions"]), (13, 13, 0))
+        self.assertTrue(result["trusted"])
+        self.assertEqual(reconcile.reconcile(), result)
+
+    def test_drift_from_online_decisions_is_distrusted_and_refreshed(self):
+        self.decide("e1", device_id="emu")
+        self.assertTrue(reconcile.reconcile()["trusted"])
+        self.write("device_intel", {"other": {"is_emulator": True}})
+        result = reconcile.reconcile()
+        self.assertFalse(result["trusted"])
+        self.assertEqual(result["mismatches"][0]["prod"], "reject")
+        self.decide("e2")
+        self.assertEqual(reconcile.reconcile()["compared"], 2)
+
+    def test_incomparable_decisions_never_look_trusted(self):
+        (self.data / "device_intel.json").unlink()
+        self.decide("e1", device_id="emu")
+        self.assertIsNone(reconcile.reconcile())
+        self.assertFalse(reconcile.consistency_check()["available"])
+
+    def test_strategy_release_does_not_count_as_mismatch(self):
+        self.decide("e1", type="order", amount=500)
+        self.write("strategy_registry", [{"strategy_name": "s", "version": "2", "status": "active",
+                                          "thresholds": {"r003_high_amount": 100}}])
+        self.assertEqual(self.decide("e2", uid="u2", type="order", amount=500)["action"], "review")
+        result = reconcile.reconcile()
+        self.assertEqual((result["compared"], result["agree"], result["skipped_decisions"]), (1, 1, 1))
+
+    def test_read_only_data_directory_still_reports(self):
+        self.decide("e1", device_id="emu")
+        with mock.patch.object(reconcile, "_save_queue", side_effect=OSError("read-only")):
+            self.assertTrue(reconcile.reconcile()["trusted"])
+
+    def test_file_log_is_used_without_online_decisions(self):
+        self.write("events_sample", [{"uid": "u1", "ts": 1, "type": "login"}])
+        self.write("decisions_log", {"decisions": [{"uid": "u1", "ts": 1, "action": "pass"}]})
+        self.assertEqual(reconcile.reconcile()["compared"], 1)
+
+    def test_frozen_snapshot_does_not_read_live_decisions(self):
+        self.decide("e1")
+        with event_snapshot([], "frozen"):
+            self.assertIsNone(load_decisions())
+
+
+if __name__ == "__main__":
+    unittest.main()

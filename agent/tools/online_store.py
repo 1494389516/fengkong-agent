@@ -16,6 +16,7 @@ from contextlib import contextmanager
 from .datasource import data_dir, account_evidence_reader
 from .idemp_store import IdempotencyConflict
 
+RECONCILE_WINDOW = 1000
 _INIT_LOCK = threading.Lock()
 _INITIALIZED_DBS: set = set()
 _PROJECTION_LOCK = threading.Lock()
@@ -79,6 +80,43 @@ def _fault(stage):
     """Fault-injection seam; no production behavior."""
 
 
+def account_history(db, tenant, app, uid, as_of, window, received_at):
+    """Point-in-time account events, as visible to a decision received at received_at."""
+    from ..compute_budget import bounded_history, sql_body_expression
+    clauses = ["tenant=?", "app=?", json_text(db, "body", "uid")+"=?",
+               "occurred_at<?", "recorded_at<=?"]
+    params = [tenant, app, uid, as_of, min(as_of, received_at)]
+    if window:
+        clauses.append("occurred_at>=?")
+        params.append(as_of - window)
+    return bounded_history((r[0] for r in db.execute(
+        "SELECT " + sql_body_expression(db) +
+        (" FROM events WHERE " if postgres(db) else " FROM events INDEXED BY events_account_order WHERE ") +
+        " AND ".join(clauses) + " ORDER BY occurred_at,event_id", params)), encoded=True)
+
+
+def recent_decisions(limit=RECONCILE_WINDOW):
+    """Most recent committed decisions of the current tenant/app, oldest first."""
+    from ..storage import online_available, online_reader
+    from ..tenancy import current_context
+    if not online_available():
+        return []
+    db = online_reader()
+    try:
+        where, params = "", []
+        ctx = current_context()
+        if ctx:
+            where = " WHERE %s=? AND %s=?" % (json_text(db, "body", "tenant_id"),
+                                              json_text(db, "body", "app_id"))
+            params = [ctx.tenant, ctx.app]
+        rows = db.execute("SELECT body FROM outbox" + where + " ORDER BY " + order_column(db) +
+                          " DESC LIMIT ?", [*params, limit]).fetchall()
+    finally:
+        db.close()
+    records = [json.loads(row[0]) for row in reversed(rows)]
+    return [{**r, "uid": r["event"].get("uid"), "ts": r["event"].get("ts")} for r in records]
+
+
 def decide(event, operator, compute, *, scope, source_kind, received_at, prepare=None):
     tenant, app = scope
     if not all(isinstance(v, str) and v.strip() for v in scope):
@@ -105,8 +143,8 @@ def decide(event, operator, compute, *, scope, source_kind, received_at, prepare
             evaluation["_source_ts"] = event["ts"]
             evaluation["ts"] = received_at
         from ..runtime_bundle import request_bundle
-        from ..compute_budget import (feature_budget, bounded_history, sql_budget,
-                                      ComputeBudgetExceeded, fallback_result, sql_body_expression)
+        from ..compute_budget import (feature_budget, sql_budget,
+                                      ComputeBudgetExceeded, fallback_result)
         snapshot_id = None  # Missing evidence must not look like an empty snapshot.
         with request_bundle():
             from ..runtime_bundle import current_bundle
@@ -120,16 +158,7 @@ def decide(event, operator, compute, *, scope, source_kind, received_at, prepare
                         # a broader request rather than expose an incomplete snapshot.
                         if uid != evaluation.get('uid') or as_of != evaluation['ts']:
                             raise ComputeBudgetExceeded('unplanned_online_history_read')
-                        clauses = ["tenant=?", "app=?", json_text(db, "body", "uid")+"=?",
-                                   "occurred_at<?", "recorded_at<=?"]
-                        params = [tenant, app, uid, as_of, min(as_of, received_at)]
-                        if window:
-                            clauses.append("occurred_at>=?")
-                            params.append(as_of - window)
-                        rows = bounded_history((r[0] for r in db.execute(
-                            "SELECT " + sql_body_expression(db) +
-                            (" FROM events WHERE " if postgres(db) else " FROM events INDEXED BY events_account_order WHERE ") +
-                            " AND ".join(clauses) + " ORDER BY occurred_at,event_id", params)), encoded=True)
+                        rows = account_history(db, tenant, app, uid, as_of, window, received_at)
                         evidence.append({'uid': uid, 'as_of': as_of, 'window': window, 'rows': rows})
                         return rows
                     with account_evidence_reader(read_account):

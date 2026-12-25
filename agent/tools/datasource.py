@@ -373,6 +373,17 @@ def load_events(*, limit=None, as_of_ts=None, window_seconds=None) -> List[Dict]
     return result
 
 
+def dataset_file_present(name: str) -> bool:
+    """区分"文件缺失"与"文件里没有这条记录":前者意味着规则根本没法评估。"""
+    import sys
+    capability = sys.modules.get("agent.tools.capability")
+    task = capability.investigation_state() if capability and hasattr(capability, "investigation_state") else None
+    files = task["snapshot"].get("dependency_files") if task else None
+    if files is not None and name in files:
+        return files[name] is not None
+    return (data_dir() / name).exists()
+
+
 def load_blacklist() -> List[Dict]:
     from agent.runtime_bundle import current_bundle
     bundle = current_bundle()
@@ -401,8 +412,19 @@ def load_accounts() -> Dict[str, Dict]:
 
 
 def load_decisions():
-    """生产决策日志(骨架里为模拟文件,设定由生产引擎写入)。
+    """生产决策日志:在线库有判定时以在线库为准(load_events 同样以它为准),
+    否则读 decisions_log.json(骨架里为模拟文件)。
     缺失返回 None —— 表示"对账不可用",与空日志([]) 语义不同。"""
+    import sys
+    capability = sys.modules.get("agent.tools.capability")
+    investigating = (capability and hasattr(capability, "investigation_state")
+                     and capability.investigation_state())
+    # 冻结取证范围内不得读到快照之后的在线判定。
+    if not investigating and _event_snapshot.get() is None:
+        from .online_store import recent_decisions
+        online = recent_decisions()
+        if online:
+            return online
     try:
         obj = _load_json(data_dir() / "decisions_log.json")
     except FileNotFoundError:
