@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 import serve
-from agent import engine
+from agent import engine, runtime_bundle
 from agent.compute_budget import ComputeBudgetExceeded, feature_budget
 from agent.tools import reconcile
 from agent.tools.datasource import event_snapshot, load_decisions
@@ -232,6 +232,21 @@ class OnlineReconcileTests(DecisionPathCase):
         result = reconcile.reconcile()
         self.assertEqual((result["compared"], result["skipped_decisions"], result["uncovered_events"]),
                          (1, 1, 0))
+
+    def test_policy_bundle_activation_refreshes_the_file_log_result(self):
+        self.write("events_sample", [{"uid": "u1", "ts": 1, "type": "order", "amount": 500}])
+        self.write("decisions_log", {"decisions": [{"uid": "u1", "ts": 1, "action": "pass"}]})
+
+        def simulate(event, use_current_policy=False):
+            return {"action": "review" if runtime_bundle.current_bundle()["versions"]["policy"] == "2"
+                    else "pass", "hits": []}
+        trusted = []
+        for version in ("1", "2"):
+            bundle = {"policy": {}, "versions": {"policy": version}}
+            with mock.patch.object(runtime_bundle, "current_bundle", return_value=bundle), \
+                    mock.patch.object(engine, "simulate_local", simulate):
+                trusted.append(reconcile.reconcile()["trusted"])
+        self.assertEqual(trusted, [True, False])
 
     def test_delayed_event_replays_the_recorded_policy(self):
         now = time.time()

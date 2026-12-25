@@ -132,12 +132,11 @@ def _reconcile() -> Optional[Dict]:
     if decisions is None:
         return None
     online = bool(decisions) and bool(decisions[0].get("_online"))
-    key = _state_key()
+    from ..runtime_bundle import current_bundle
+    bundle = current_bundle()
+    key = _state_key() + (json.dumps(bundle["versions"], sort_keys=True) if bundle else None,)
     if online:
-        from ..runtime_bundle import current_bundle
-        bundle = current_bundle()
-        key += (len(decisions), decisions[0]["decision_id"], decisions[-1]["decision_id"],
-                json.dumps(bundle["versions"], sort_keys=True) if bundle else None)
+        key += (len(decisions), decisions[0]["decision_id"], decisions[-1]["decision_id"])
     hit = _cache.get("r")
     if hit and hit[0] == key:
         return hit[1]
