@@ -49,6 +49,19 @@ CASE_TOKEN_BUDGET = 60000
 MAX_RESPONSE_TOKENS = 2048
 
 
+def _token_limits(cfg: Dict[str, Any]) -> Dict[str, int]:
+    """config.yaml 可覆盖的三个 token 上限;缺省用上面的常量。"""
+    out = {}
+    for key, default, minimum in (("context_token_budget", CONTEXT_EST_TOKEN_BUDGET, 0),
+                                  ("case_token_budget", CASE_TOKEN_BUDGET, 1),
+                                  ("max_response_tokens", MAX_RESPONSE_TOKENS, 1)):
+        value = cfg.get(key, default)
+        if type(value) is not int or value < minimum:
+            raise ValueError("config.yaml: %s 必须是不小于 %d 的整数" % (key, minimum))
+        out[key] = value
+    return out
+
+
 def _extract_usage(resp) -> Dict[str, int]:
     """从一次 API 响应里抽 token 用量。兼容 DeepSeek 专有字段与 OpenAI 通用字段。
 
@@ -93,7 +106,10 @@ class Agent:
             "prompt": 0, "completion": 0, "total": 0,
             "cache_hit": 0, "cache_miss": 0, "api_calls": 0,
         }
-        self.case_token_budget = CASE_TOKEN_BUDGET
+        limits = _token_limits(self.cfg)
+        self.context_token_budget = limits["context_token_budget"]
+        self.case_token_budget = limits["case_token_budget"]
+        self.max_response_tokens = limits["max_response_tokens"]
         self._case_tokens = 0
         self._case_id = uuid.uuid4().hex
         from . import governance
@@ -122,7 +138,7 @@ class Agent:
         )
         self._case_routed_pack: Optional[str] = None
         self._last_route: Optional[Dict[str, Any]] = None
-        self._versions = _ver_snapshot()
+        self._versions = _ver_snapshot(self._limits())
 
     # ③ 案例隔离:清空对话历史只留 system,让下一个案例在干净上下文里跑。
     #   session_usage 故意不清零 —— 度量要覆盖整场,不因换案例而丢失。
@@ -146,9 +162,14 @@ class Agent:
         info = {"pack": name, "tool_count": len(_packs.tool_names(name))}
         self.tool_pack = info["pack"]
         self._auto_route = False
-        self._versions = _ver_snapshot()
+        self._versions = _ver_snapshot(self._limits())
         self.reset()
         return info
+
+    def _limits(self) -> Dict[str, int]:
+        return {"CONTEXT_EST_TOKEN_BUDGET": getattr(self, "context_token_budget", CONTEXT_EST_TOKEN_BUDGET),
+                "CASE_TOKEN_BUDGET": getattr(self, "case_token_budget", CASE_TOKEN_BUDGET),
+                "MAX_RESPONSE_TOKENS": getattr(self, "max_response_tokens", MAX_RESPONSE_TOKENS)}
 
     def _effective_pack(self) -> str:
         return getattr(self, "_case_routed_pack", None) or getattr(self, "tool_pack", "analyst")
@@ -306,16 +327,17 @@ class Agent:
 
     def _enforce_context_budget(self, *, allow_checkpoint: bool, on_notice=None) -> bool:
         """Keep the estimated message history below the cap before every API call."""
-        if CONTEXT_EST_TOKEN_BUDGET <= 0 or self._estimate_context_tokens() <= CONTEXT_EST_TOKEN_BUDGET:
+        budget = getattr(self, "context_token_budget", CONTEXT_EST_TOKEN_BUDGET)
+        if budget <= 0 or self._estimate_context_tokens() <= budget:
             return False
         compacted = self._checkpoint_now() if allow_checkpoint else False
-        if self._estimate_context_tokens() > CONTEXT_EST_TOKEN_BUDGET:
+        if self._estimate_context_tokens() > budget:
             compacted = self._force_trim_current_turn() or compacted
-        if self._estimate_context_tokens() > CONTEXT_EST_TOKEN_BUDGET:
+        if self._estimate_context_tokens() > budget:
             raise PermissionError("message context token budget exceeded before LLM request")
         if compacted and on_notice:
             on_notice("上下文估算超 %d tokens,已强制压缩(⑥ 兜底)"
-                      % CONTEXT_EST_TOKEN_BUDGET)
+                      % budget)
         return compacted
 
     # ⑤ 周期触发:每 CHECKPOINT_EVERY 次 ask 压缩一次。
@@ -462,7 +484,8 @@ class Agent:
             task = investigation_state()
             request_tools = tools.schemas(strict=self.strict_mode, pack=self._effective_pack())
             estimate, max_output = self._case_request_limit(
-                self.messages, request_tools, MAX_RESPONSE_TOKENS)
+                self.messages, request_tools,
+                getattr(self, "max_response_tokens", MAX_RESPONSE_TOKENS))
             extra = {"max_tokens": max_output}
             if task is not None:
                 # UTF-8 bytes plus envelope overhead upper-bounds ordinary BPE

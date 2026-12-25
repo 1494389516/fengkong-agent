@@ -17,4 +17,10 @@ strict_mode: false
 timeout: 60
 max_retries: 3
 
+# token 上限(估算值)。模型上下文窗口至少要装下:
+#   context_token_budget + 工具定义(默认包约 12000,小工具包约 2000~5500) + max_response_tokens
+context_token_budget: 24000   # 消息历史,含系统提示
+case_token_budget: 60000      # 单案例累计
+max_response_tokens: 2048     # 单次输出,含思考内容
+
 api_key: ""
