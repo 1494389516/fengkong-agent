@@ -106,7 +106,7 @@ def _replay_online(decisions):
                                        window, event["received_at"])
             with account_evidence_reader(read), replay_version(version):
                 local = simulate_local(event, use_current_policy=True)
-            yield d, None if local.get("degraded") else local
+            yield d, local
     finally:
         db.close()
 
@@ -151,8 +151,8 @@ def _reconcile() -> Optional[Dict]:
     mismatches = []
     master_mismatches = []
     for d, local in (_replay_online(decisions) if online else _replay_log(decisions, events)):
-        if local is None:
-            if online:
+        if local is None or local.get("degraded"):
+            if online or local is not None:  # 重放降级 = 本地没真正评估,不可比
                 skipped += 1
             else:
                 orphan += 1  # 日志有、事件表没有:数据面就没对齐
@@ -180,7 +180,7 @@ def _reconcile() -> Optional[Dict]:
                 "log_score": log_score,
                 "master_score": acct.get("register_risk_score"),
             })
-    if online and not compared:
+    if not compared and (online or skipped):
         return None  # 零样本不能给出"可信"
     rate = round(len(mismatches) / compared, 4) if compared else 0.0
     threshold = active_policy()["max_sim_mismatch_rate"]
@@ -194,7 +194,7 @@ def _reconcile() -> Optional[Dict]:
         "master_mismatches": master_mismatches,
         "orphan_decisions": orphan,
         # 在线事件与判定同事务提交,不存在只有事件没有判定的情况
-        "uncovered_events": 0 if online else len(events) - compared,
+        "uncovered_events": 0 if online else len(events) - compared - skipped,
         "skipped_decisions": skipped,
     }
     if not result["trusted"]:
@@ -215,7 +215,7 @@ def _reconcile() -> Optional[Dict]:
         # 语义注意:fresh_open 是本轮对账发现的差异数(不随销单变化),
         # 队列实际状态以 mismatch_queue 工具为准。
         try:
-            qstats = _update_mismatch_queue(mismatches, replayed if online else None)
+            qstats = _update_mismatch_queue(mismatches, replayed if online or skipped else None)
         except OSError:  # 生产 Agent 只读挂载数据目录:对账结论仍要给出
             result["mismatch_queue_note"] = "数据目录不可写,差异未入工单"
             return result

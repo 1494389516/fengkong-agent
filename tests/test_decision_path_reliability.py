@@ -220,6 +220,19 @@ class OnlineReconcileTests(DecisionPathCase):
         self.write("model_scores", {"u1": {"score": 0.99, "model_version": "m 1"}})
         self.assertFalse(reconcile.reconcile()["trusted"])
 
+    def test_degraded_file_log_replay_is_not_agreement(self):
+        (self.data / "device_intel.json").unlink()
+        self.write("events_sample", [{"uid": "u1", "ts": 1, "type": "login", "device_id": "emu"}])
+        self.write("decisions_log", {"decisions": [{"uid": "u1", "ts": 1, "action": "pass"}]})
+        self.assertIsNone(reconcile.reconcile())
+        self.write("events_sample", [{"uid": "u1", "ts": 1, "type": "login", "device_id": "emu"},
+                                     {"uid": "u2", "ts": 2, "type": "login"}])
+        self.write("decisions_log", {"decisions": [{"uid": "u1", "ts": 1, "action": "pass"},
+                                                   {"uid": "u2", "ts": 2, "action": "pass"}]})
+        result = reconcile.reconcile()
+        self.assertEqual((result["compared"], result["skipped_decisions"], result["uncovered_events"]),
+                         (1, 1, 0))
+
     def test_delayed_event_replays_the_recorded_policy(self):
         now = time.time()
         versions = [{"version": 1, "effective_from": 0, "values": {}},
