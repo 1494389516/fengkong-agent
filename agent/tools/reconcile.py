@@ -21,8 +21,7 @@ from typing import Dict, Optional
 
 from . import tool
 from .datasource import data_dir, load_accounts, load_decisions, load_events
-from .policy import active_policy
-from .rules import rule_eval
+from .policy import active_policy, known_version, replay_version
 
 QUEUE_CAUSES = ("policy_sync_lag", "sim_bug", "data_lag", "known_diff", "other")
 QUEUE_STATES = ("open", "resolved", "stale")
@@ -34,7 +33,8 @@ _cache: Dict = {}
 # 注册分)、device_intel(R006 设备指纹硬拦截)。device_intel 曾遗漏 —— 改了
 # 设备指纹但对账仍吐旧的一致率,失信标记全部失真。
 _STATE_FILES = ("events_sample.json", "decisions_log.json", "thresholds.json",
-                "blacklist.json", "accounts.json", "device_intel.json")
+                "blacklist.json", "accounts.json", "device_intel.json",
+                "strategy_registry.json", "model_registry.json", "model_scores.json")
 
 
 def _state_key():
@@ -53,39 +53,112 @@ def _state_key():
     return tuple(out)
 
 
+def _online_versions():
+    """当前本地口径的 (policy, strategy, model) 版本,与在线判定记录同格式。"""
+    from ..engine import _active_strategy, _champion
+    champion = _champion()
+    return (active_policy()["_version"], _active_strategy().get("strategy_version"),
+            "%s %s" % (champion["name"], champion["version"]) if champion.get("name") else None)
+
+
+def _online_replay_version(record, versions, bundle):
+    """重放该在线判定应使用的 policy 版本;None=不可比。
+
+    降级判定不代表生产口径;策略/模型换版后旧口径无法还原。硬比会把正常发布
+    误报成模拟器失信。"""
+    policy, strategy, model = versions
+    if record.get("degraded") or record.get("action") not in ("pass", "review", "reject"):
+        return None
+    remote = record.get("source") == "remote_engine"
+    used_strategy = record.get("expected_strategy_version" if remote else "strategy_version")
+    used_model = record.get("expected_model_version") or record.get("model_version")
+    if used_strategy != strategy or used_model != model:
+        return None
+    if bundle is not None:
+        used = ((record.get("runtime_bundle_versions") or {}).get("policy") if remote
+                else record.get("policy_version"))
+        return policy if used == policy else None
+    if remote:  # 引擎的版本号不属于本地版本表,取判定时刻的本地镜像版本
+        return active_policy(record["event"]["received_at"])["_version"]
+    used = record.get("policy_version")
+    return used if known_version(used) else None
+
+
+def _replay_online(decisions):
+    """逐条重放在线判定,历史取数与判定时同一条 SQL。产出 (record, local 或 None)。"""
+    from ..engine import simulate_local
+    from ..runtime_bundle import current_bundle
+    from ..storage import online_reader
+    from .datasource import account_evidence_reader
+    from .online_store import account_history
+    versions, bundle = _online_versions(), current_bundle()
+    db = online_reader()
+    try:
+        for d in decisions:
+            version = _online_replay_version(d, versions, bundle)
+            if version is None:
+                yield d, None
+                continue
+            event = {k: v for k, v in d["event"].items() if k != "_source_ts"}
+
+            def read(uid, as_of, window, d=d, event=event):
+                return account_history(db, d["tenant_id"], d["app_id"], uid, as_of,
+                                       window, event["received_at"])
+            with account_evidence_reader(read), replay_version(version):
+                local = simulate_local(event, use_current_policy=True)
+            yield d, local
+    finally:
+        db.close()
+
+
+def _replay_log(decisions, events):
+    from ..engine import simulate_local
+    for d in decisions:
+        ev = events.get((d["uid"], d["ts"]))
+        # 默认回放口径:当时的特征 + 当时的本地策略版本
+        yield d, simulate_local(ev) if ev is not None else None
+
+
 def reconcile() -> Optional[Dict]:
-    """全量对账。无日志返回 None。结果按数据/策略文件 mtime 缓存;
-    覆盖(what-if)生效期间不落缓存,避免污染。"""
+    """全量对账。无可比日志返回 None。结果按数据/策略文件 mtime 缓存;
+    覆盖(what-if)生效期间不读也不写缓存。"""
+    from ..runtime_bundle import request_bundle
+    with request_bundle():
+        return _reconcile()
+
+
+def _reconcile() -> Optional[Dict]:
     decisions = load_decisions()
     if decisions is None:
         return None
-    key = _state_key()
-    hit = _cache.get("r")
+    online = bool(decisions) and bool(decisions[0].get("_online"))
+    from ..runtime_bundle import current_bundle
+    bundle = current_bundle()
+    key = _state_key() + (json.dumps(bundle["versions"], sort_keys=True) if bundle else None,)
+    if online:
+        key += (len(decisions), decisions[0]["decision_id"], decisions[-1]["decision_id"])
+    overridden = active_policy()["_overridden"]
+    hit = None if overridden else _cache.get("r")
     if hit and hit[0] == key:
         return hit[1]
     events: Dict = {}
-    for e in load_events():
-        events.setdefault((e["uid"], e["ts"]), e)
+    if not online:
+        for e in load_events():
+            events.setdefault((e["uid"], e["ts"]), e)
     accounts = load_accounts()
-    compared = agree = orphan = 0
+    compared = agree = orphan = skipped = 0
+    replayed = set()
+    covered = set()
+    counted = set()
     mismatches = []
     master_mismatches = []
-    for d in decisions:
-        ev = events.get((d["uid"], d["ts"]))
-        if ev is None:
-            orphan += 1  # 日志有、事件表没有:数据面就没对齐
+    for d, local in (_replay_online(decisions) if online else _replay_log(decisions, events)):
+        if local is None:
+            if online:
+                skipped += 1
+            else:
+                orphan += 1  # 日志有、事件表没有:数据面就没对齐
             continue
-        local = rule_eval(ev)  # 默认回放口径:当时的特征 + 当时的本地策略版本
-        compared += 1
-        if local["action"] == d["action"]:
-            agree += 1
-        else:
-            mismatches.append({
-                "uid": d["uid"], "ts": d["ts"],
-                "local": local["action"], "prod": d["action"],
-                "local_rules": [h["rule_id"] for h in local["hits"]],
-                "prod_rules": d.get("rules", []),
-            })
         # 主档完整性:注册分是注册时刻的历史事实,生产决策当时记录的分
         # 必须与现在主档一致 —— 不一致意味着主档被事后改写、或生产用了
         # 另一版打分,历史被动过,R005 这类消费分数的规则地基就不稳
@@ -98,20 +171,47 @@ def reconcile() -> Optional[Dict]:
                 "log_score": log_score,
                 "master_score": acct.get("register_risk_score"),
             })
-    rate = round(len(mismatches) / compared, 4) if compared else 0.0
+        ticket = d["decision_id"] if online else "%s:%s" % (d["uid"], d["ts"])
+        covered.add(ticket)
+        row = (ticket, d["action"], d.get("decision_id"))
+        if row in counted:  # 日志重复行不能摊薄不一致率;判定 ID 不同则是两笔判定
+            continue
+        counted.add(row)
+        if local.get("degraded"):  # 重放降级 = 本地没真正评估,不可比
+            skipped += 1
+            continue
+        compared += 1
+        replayed.add(ticket)
+        if local["action"] == d["action"]:
+            agree += 1
+        else:
+            mismatches.append({
+                "key": ticket, "uid": d["uid"], "ts": d["ts"],
+                "local": local["action"], "prod": d["action"],
+                "local_rules": [h["rule_id"] for h in local["hits"]],
+                "prod_rules": d.get("rules", []),
+            })
+    unverified = not compared
+    if unverified and not master_mismatches and not orphan:
+        return None  # 零样本不能给出"可信"
+    rate = round(len(mismatches) / compared, 4) if compared else None
     threshold = active_policy()["max_sim_mismatch_rate"]
     result = {
         "compared": compared,
         "agree": agree,
         "mismatch_rate": rate,
         "max_sim_mismatch_rate": threshold,
-        "trusted": rate <= threshold,
+        "trusted": not unverified and rate <= threshold,
         "mismatches": mismatches,
         "master_mismatches": master_mismatches,
         "orphan_decisions": orphan,
-        "uncovered_events": len(events) - compared,
+        # 在线事件与判定同事务提交,不存在只有事件没有判定的情况
+        "uncovered_events": 0 if online else len(events) - len(covered),
+        "skipped_decisions": skipped,
     }
-    if not result["trusted"]:
+    if unverified:
+        result["warning"] = "没有可比样本,无法判断本地模拟是否与生产一致"
+    elif not result["trusted"]:
         result["warning"] = (
             "模拟器失信:本地模拟与生产决策不一致率 %.1f%% 超过阈值 %.1f%%,"
             "回测/影子/校准等模拟类结论不可作为变更依据,先排查规则与阈值是否与生产同步"
@@ -122,13 +222,17 @@ def reconcile() -> Optional[Dict]:
             "分数是注册时刻的历史事实,不一致意味着主档被事后改写或生产打分版本"
             "未同步,先对齐数据面再信任 R005 等消费分数的规则"
             % len(master_mismatches))
-    if not active_policy()["_overridden"]:
+    if not overridden:
         _cache["r"] = (key, result)
         # 差异工单:只在非 what-if 覆盖时落盘(开单/销单/重开)。
         # 覆盖期间的 rule_eval 用的是假想阈值,差异没有生产语义,不能进工单。
         # 语义注意:fresh_open 是本轮对账发现的差异数(不随销单变化),
         # 队列实际状态以 mismatch_queue 工具为准。
-        qstats = _update_mismatch_queue(mismatches)
+        try:
+            qstats = _update_mismatch_queue(mismatches, replayed)
+        except OSError:  # 生产 Agent 只读挂载数据目录:对账结论仍要给出
+            result["mismatch_queue_note"] = "数据目录不可写,差异未入工单"
+            return result
         result["mismatch_queue"] = {"fresh_open": len(mismatches), **qstats}
         result["mismatch_queue_note"] = (
             "差异已自动入工单(open/对账恢复自动 stale/复发自动重开);"
@@ -175,11 +279,11 @@ def _queue_stats(items) -> Dict[str, int]:
     return out
 
 
-def _update_mismatch_queue(mismatches) -> Dict[str, int]:
+def _update_mismatch_queue(mismatches, replayed) -> Dict[str, int]:
     """把本轮对账差异并入工单队列,返回队列统计。
-    键统一用字符串 "uid:ts"(与工单里的 key 字段一致,否则二次对账时
-    元组键查不到既有单,会把所有旧单当新单重开)。"""
-    current = {"%s:%s" % (m["uid"], m["ts"]): m for m in mismatches}
+    键:在线判定用 decision_id(同账号同一时刻可有多笔),文件日志用 "uid:ts"。
+    replayed:本轮实际重放过的键;没重放到的旧单保持原状,不算恢复。"""
+    current = {m["key"]: m for m in mismatches}
     items = _load_queue()
     by_key = {it["key"]: it for it in items}
     out = []
@@ -205,7 +309,7 @@ def _update_mismatch_queue(mismatches) -> Dict[str, int]:
             out.append(it)
     for it in items:
         if it["key"] not in current:
-            if it.get("status") == "open":  # 对账恢复 = 自动销单
+            if it.get("status") == "open" and it["key"] in replayed:  # 重放成功且一致 = 自动销单
                 it["status"] = "stale"
                 it["resolved_at"] = _now_iso()
                 it["cause"] = "auto_stale"
@@ -249,7 +353,7 @@ def mismatch_queue(status: str = "", limit: int = 20):
     parameters={
         "type": "object",
         "properties": {
-            "key": {"type": "string", "description": "工单键 uid:ts"},
+            "key": {"type": "string", "description": "工单键,取 mismatch_queue 返回的 key"},
             "cause": {"type": "string", "enum": list(QUEUE_CAUSES),
                       "description": "差异根因分类"},
             "note": {"type": "string", "description": "处置说明,写入工单"},
@@ -300,5 +404,5 @@ def consistency_check():
     r = reconcile()
     if r is None:
         return {"available": False,
-                "note": "当前数据集无生产决策日志,对账不可用;模拟结论请标注'未对账'"}
-    return {"available": True, **r}
+                "note": "当前数据集无可比对的生产决策日志,对账不可用;模拟结论请标注'未对账'"}
+    return {"available": r["mismatch_rate"] is not None, **r}

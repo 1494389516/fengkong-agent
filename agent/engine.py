@@ -36,6 +36,7 @@ Decision Plane 接入(P0-2/P0-3,骨架的"治理 -> 判定"打通):
     或本地 data/model_scores.json(骨架模拟模型服务)。无 champion/无分数
     = 无信号,判定不变。
 """
+import contextlib
 import json
 import math
 import copy
@@ -201,7 +202,6 @@ def _post_json(url: str, payload: Dict[str, Any],
     budget = current_budget()
     if budget is not None:
         budget.check()
-        timeout = min(timeout, max(0.001, budget.deadline - time.monotonic()))
     lane = "batch" if "events" in payload else "online"
     with _transport_lock:
         slots = _transport_slots.setdefault((url, lane), threading.BoundedSemaphore(
@@ -209,8 +209,10 @@ def _post_json(url: str, payload: Dict[str, Any],
     if not slots.acquire(blocking=False):
         raise RuntimeError("remote_bulkhead_full:" + lane)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+        with (budget.external_call(timeout) if budget is not None
+              else contextlib.nullcontext(timeout)) as call_timeout:
+            with urllib.request.urlopen(req, timeout=call_timeout) as resp:
+                return json.loads(resp.read().decode("utf-8"))
     finally:
         slots.release()
 
@@ -743,6 +745,14 @@ def _bound_model_score(uid, event):
     if bundle is not None:
         return (_validate_score(record) if record is not None else None), None
     return _model_score_local(uid), None
+
+
+def simulate_local(event, use_current_policy=False):
+    """只跑本地模拟器。对账要拿它去比生产判定,不能再去问生产引擎。"""
+    from .runtime_bundle import request_bundle
+    with request_bundle():
+        return annotate_decision(_local_eval(event, use_current_policy, _active_strategy(),
+                                             copy.deepcopy(_champion())))
 
 
 def evaluate_event(event, use_current_policy=False):
