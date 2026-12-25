@@ -49,6 +49,15 @@ CASE_TOKEN_BUDGET = 60000
 MAX_RESPONSE_TOKENS = 2048
 
 
+def _parse_arguments(raw: str) -> Optional[Dict]:
+    """工具参数必须是 JSON 对象;解析不了返回 None,调用方不得执行工具。"""
+    try:
+        args = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    return args if isinstance(args, dict) else None
+
+
 def _token_limits(cfg: Dict[str, Any]) -> Dict[str, int]:
     """config.yaml 可覆盖的三个 token 上限;缺省用上面的常量。"""
     out = {}
@@ -553,7 +562,15 @@ class Agent:
                 self._log_ask(user_input, answer, ask_usage, tools_used,
                               compacted_this_ask, latency, tool_times)
                 return self._tok.detokenize(answer) if self._privacy else answer
-            # assistant 消息(含 tool_calls)必须原样入历史,否则下一轮 API 会拒绝 tool 消息
+            # assistant 消息(含 tool_calls)必须原样入历史,否则下一轮 API 会拒绝 tool 消息。
+            # 例外:参数不是 JSON 对象时换成 {},部分推理服务渲染历史时会解析它,坏 JSON 会让后续请求全部失败。
+            malformed = set()
+            for tool_index, tc in enumerate(msg.tool_calls):
+                raw = tc.function.arguments or "{}"
+                if _parse_arguments(raw) is None or (
+                        self._privacy and _parse_arguments(self._tok.detokenize(raw)) is None):
+                    malformed.add(tool_index)
+                    tc.function.arguments = "{}"
             self.messages.append({
                 "role": "assistant",
                 "content": msg.content,
@@ -561,13 +578,17 @@ class Agent:
             })
             for tool_index, tc in enumerate(msg.tool_calls):
                 name = tc.function.name
+                if tool_index in malformed:
+                    self.messages.append({"role": "tool", "tool_call_id": tc.id, "content": json.dumps(
+                        {"error": "工具未执行:arguments 不是合法的 JSON 对象,请按参数定义重新调用"},
+                        ensure_ascii=False)})
+                    if on_notice:
+                        on_notice("工具参数不是合法 JSON,未执行,已让模型重试")
+                    continue
                 args_str = tc.function.arguments or "{}"
                 if self._privacy:  # ⑦ LLM 传来的 token 参数反解成真值再执行
                     args_str = self._tok.detokenize(args_str)
-                try:
-                    args = json.loads(args_str)
-                except json.JSONDecodeError:
-                    args = {}
+                args = json.loads(args_str)
                 if on_tool:
                     on_tool(name, args)
                 _tool_t0 = time.monotonic()
