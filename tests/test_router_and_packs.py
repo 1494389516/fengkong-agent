@@ -116,6 +116,10 @@ class RouterAndPacksTests(unittest.TestCase):
                 ag.ask(question)
                 self.assertEqual(ag._effective_pack(), "analyst")
 
+    def test_write_request_without_entity_keeps_proposal_tools(self):
+        self.assertIsNone(suggest_pack("巡检灰名单,该升黑的提交加黑提案")["pack"])
+        self.assertEqual(suggest_pack("把 u_1002 拉黑")["pack"], "investigate")
+
     def test_entity_questions_can_explain_rules_and_relations(self):
         for question in ("u_1002 命中了哪条规则", "u_1003 是不是团伙", "dev_a1 关联了哪些账号"):
             with self.subTest(question=question):

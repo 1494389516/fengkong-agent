@@ -79,6 +79,7 @@ def suggest_pack(query):
     question must keep the caller's wider pack. reason is "matched",
     "ambiguous" or "no_cues". This never grants capabilities.
     """
+    from agent.tools.capability import user_requests_write
     route = route_query(query)
     cued = {plane["plane"]: set(plane.get("matched_cues", ())) for plane in route["planes"]
             if plane["reason"] == "query_cues"}
@@ -93,6 +94,9 @@ def suggest_pack(query):
             if set(cued) <= {"event_store"}:
                 candidates.clear()
             candidates.add("duty")
+        if user_requests_write(query):
+            # Proposal tools are spread over several packs; only an entity pins them to investigate.
+            return {"pack": None, "reason": "ambiguous", "route": route}
     if len(candidates) == 1:
         return {"pack": candidates.pop(), "reason": "matched", "route": route}
     return {"pack": None, "reason": "ambiguous" if candidates else "no_cues", "route": route}
