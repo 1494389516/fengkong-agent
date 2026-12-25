@@ -182,15 +182,15 @@ def _reconcile() -> Optional[Dict]:
                 "local_rules": [h["rule_id"] for h in local["hits"]],
                 "prod_rules": d.get("rules", []),
             })
-    unverified = not compared and (online or skipped)
-    if unverified and not master_mismatches:
+    unverified = not compared
+    if unverified and not master_mismatches and not orphan:
         return None  # 零样本不能给出"可信"
-    rate = round(len(mismatches) / compared, 4) if compared else 0.0
+    rate = round(len(mismatches) / compared, 4) if compared else None
     threshold = active_policy()["max_sim_mismatch_rate"]
     result = {
         "compared": compared,
         "agree": agree,
-        "mismatch_rate": None if unverified else rate,
+        "mismatch_rate": rate,
         "max_sim_mismatch_rate": threshold,
         "trusted": not unverified and rate <= threshold,
         "mismatches": mismatches,
@@ -220,7 +220,7 @@ def _reconcile() -> Optional[Dict]:
         # 语义注意:fresh_open 是本轮对账发现的差异数(不随销单变化),
         # 队列实际状态以 mismatch_queue 工具为准。
         try:
-            qstats = _update_mismatch_queue(mismatches, replayed if online or skipped else None)
+            qstats = _update_mismatch_queue(mismatches, replayed)
         except OSError:  # 生产 Agent 只读挂载数据目录:对账结论仍要给出
             result["mismatch_queue_note"] = "数据目录不可写,差异未入工单"
             return result
@@ -270,11 +270,11 @@ def _queue_stats(items) -> Dict[str, int]:
     return out
 
 
-def _update_mismatch_queue(mismatches, replayed=None) -> Dict[str, int]:
+def _update_mismatch_queue(mismatches, replayed) -> Dict[str, int]:
     """把本轮对账差异并入工单队列,返回队列统计。
     键统一用字符串 "uid:ts"(与工单里的 key 字段一致,否则二次对账时
     元组键查不到既有单,会把所有旧单当新单重开)。
-    replayed:本轮实际重放过的键;给定时,没重放到的旧单保持原状。"""
+    replayed:本轮实际重放过的键;没重放到的旧单保持原状,不算恢复。"""
     current = {"%s:%s" % (m["uid"], m["ts"]): m for m in mismatches}
     items = _load_queue()
     by_key = {it["key"]: it for it in items}
@@ -301,7 +301,7 @@ def _update_mismatch_queue(mismatches, replayed=None) -> Dict[str, int]:
             out.append(it)
     for it in items:
         if it["key"] not in current:
-            if it.get("status") == "open" and (replayed is None or it["key"] in replayed):  # 对账恢复 = 自动销单
+            if it.get("status") == "open" and it["key"] in replayed:  # 重放成功且一致 = 自动销单
                 it["status"] = "stale"
                 it["resolved_at"] = _now_iso()
                 it["cause"] = "auto_stale"

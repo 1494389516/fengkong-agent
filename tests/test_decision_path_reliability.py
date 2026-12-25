@@ -190,6 +190,34 @@ class OnlineReconcileTests(DecisionPathCase):
         self.write("decisions_log", {"decisions": [{"uid": "u1", "ts": 1, "action": "pass"}]})
         self.assertEqual(reconcile.reconcile()["compared"], 1)
 
+    def test_file_log_without_comparable_decisions_is_unverified(self):
+        event = {"uid": "u1", "ts": 1, "type": "login"}
+        decision = {"uid": "u1", "ts": 1, "action": "pass"}
+        for events, decisions in (([event], []), ([], [decision])):
+            with self.subTest(events=events, decisions=decisions):
+                self.write("events_sample", events)
+                self.write("decisions_log", {"decisions": decisions})
+                reconcile._cache.clear()
+                self.assertFalse(reconcile.consistency_check()["available"])
+                self.assertFalse((reconcile.sim_trust() or {}).get("trusted", False))
+
+    def test_ticket_closes_only_after_a_matching_replay(self):
+        event = {"uid": "u1", "ts": 1, "type": "login"}
+        other = {"uid": "u2", "ts": 2, "type": "login"}
+
+        def ticket_status(events, action):
+            self.write("events_sample", events)
+            self.write("decisions_log", {"decisions": [
+                {"uid": "u1", "ts": 1, "action": action}, {"uid": "u2", "ts": 2, "action": "pass"}]})
+            reconcile._cache.clear()
+            reconcile.reconcile()
+            return reconcile.mismatch_queue()["items"][0]["status"]
+
+        self.assertEqual(ticket_status([event, other], "reject"), "open")
+        self.assertEqual(ticket_status([other], "reject"), "open")
+        self.assertEqual(ticket_status([], "reject"), "open")
+        self.assertEqual(ticket_status([event, other], "pass"), "stale")
+
     def test_remote_decisions_are_compared_with_the_local_simulator(self):
         os.environ["FK_ENGINE_DRYRUN_URL"] = self.remote(0, {"action": "pass"})
         self.assertEqual(self.decide("e1", device_id="emu")["action"], "pass")
