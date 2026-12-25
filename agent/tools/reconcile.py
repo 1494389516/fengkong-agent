@@ -121,7 +121,7 @@ def _replay_log(decisions, events):
 
 def reconcile() -> Optional[Dict]:
     """全量对账。无可比日志返回 None。结果按数据/策略文件 mtime 缓存;
-    覆盖(what-if)生效期间不落缓存,避免污染。"""
+    覆盖(what-if)生效期间不读也不写缓存。"""
     from ..runtime_bundle import request_bundle
     with request_bundle():
         return _reconcile()
@@ -137,7 +137,8 @@ def _reconcile() -> Optional[Dict]:
     key = _state_key() + (json.dumps(bundle["versions"], sort_keys=True) if bundle else None,)
     if online:
         key += (len(decisions), decisions[0]["decision_id"], decisions[-1]["decision_id"])
-    hit = _cache.get("r")
+    overridden = active_policy()["_overridden"]
+    hit = None if overridden else _cache.get("r")
     if hit and hit[0] == key:
         return hit[1]
     events: Dict = {}
@@ -220,7 +221,7 @@ def _reconcile() -> Optional[Dict]:
             "分数是注册时刻的历史事实,不一致意味着主档被事后改写或生产打分版本"
             "未同步,先对齐数据面再信任 R005 等消费分数的规则"
             % len(master_mismatches))
-    if not active_policy()["_overridden"]:
+    if not overridden:
         _cache["r"] = (key, result)
         # 差异工单:只在非 what-if 覆盖时落盘(开单/销单/重开)。
         # 覆盖期间的 rule_eval 用的是假想阈值,差异没有生产语义,不能进工单。

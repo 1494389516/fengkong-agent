@@ -12,7 +12,7 @@ from unittest import mock
 import serve
 from agent import engine, runtime_bundle
 from agent.compute_budget import ComputeBudgetExceeded, feature_budget
-from agent.tools import reconcile
+from agent.tools import policy, reconcile
 from agent.tools.datasource import event_snapshot, load_decisions
 from agent.tools.rules import rule_eval
 
@@ -233,6 +233,18 @@ class OnlineReconcileTests(DecisionPathCase):
         self.write("decisions_log", {"decisions": [ok, ok, ok, {"uid": "u2", "ts": 2, "action": "reject"}]})
         result = reconcile.reconcile()
         self.assertEqual((result["compared"], result["mismatch_rate"], result["uncovered_events"]), (2, 0.5, 1))
+
+    def test_threshold_override_neither_reads_nor_writes_the_cache(self):
+        self.write("events_sample", [{"uid": "u1", "ts": 1, "type": "order", "amount": 500}])
+        self.write("decisions_log", {"decisions": [{"uid": "u1", "ts": 1, "action": "pass"}]})
+        self.assertTrue(reconcile.reconcile()["trusted"])
+        previous = policy.set_overrides({"r003_high_amount": 100})
+        try:
+            self.assertFalse(reconcile.reconcile()["trusted"])
+        finally:
+            policy.restore_overrides(previous)
+        self.assertTrue(reconcile.reconcile()["trusted"])
+        self.assertEqual(reconcile.mismatch_queue()["stats"]["total"], 0)
 
     def test_remote_decisions_are_compared_with_the_local_simulator(self):
         os.environ["FK_ENGINE_DRYRUN_URL"] = self.remote(0, {"action": "pass"})
