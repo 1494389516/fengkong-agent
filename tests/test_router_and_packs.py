@@ -129,6 +129,15 @@ class RouterAndPacksTests(unittest.TestCase):
     def test_entity_question_with_backtest_keeps_the_base_pack(self):
         self.assertIsNone(suggest_pack("u_1002 命中了哪些规则?顺便跑一下回测")["pack"])
 
+    def test_question_mixed_with_reconciliation_keeps_consistency_check(self):
+        for question in ("查一下 u_1002,再对账确认本地模拟和生产决策是否一致", "查看最近登录事件,再对账",
+                         "看今天的日报,顺便对账", "排查共享设备团伙关联,再对账"):
+            with self.subTest(question=question):
+                pack = suggest_pack(question)["pack"] or packs.DEFAULT_PACK
+                self.assertEqual(pack, "analyst")
+                self.assertIn("consistency_check", packs.tool_names(pack))
+        self.assertEqual(suggest_pack("对账结果可信吗")["pack"], "strategy")
+
     def test_entity_questions_can_explain_rules_and_relations(self):
         for question in ("u_1002 命中了哪条规则", "u_1003 是不是团伙", "dev_a1 关联了哪些账号"):
             with self.subTest(question=question):
