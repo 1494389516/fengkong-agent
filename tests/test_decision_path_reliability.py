@@ -234,6 +234,14 @@ class OnlineReconcileTests(DecisionPathCase):
         result = reconcile.reconcile()
         self.assertEqual((result["compared"], result["mismatch_rate"], result["uncovered_events"]), (2, 0.5, 1))
 
+    def test_log_rows_with_distinct_decision_ids_all_count(self):
+        self.write("events_sample", [{"uid": "u1", "ts": 1, "type": "login"}])
+        self.write("decisions_log", {"decisions": [
+            {"decision_id": i, "uid": "u1", "ts": 1, "action": "reject"} for i in ("d1", "d2", "d2")]})
+        result = reconcile.reconcile()
+        self.assertEqual((result["compared"], len(result["mismatches"]), result["uncovered_events"]), (2, 2, 0))
+        self.assertEqual(result["mismatch_queue"]["open"], 1)
+
     def test_threshold_override_neither_reads_nor_writes_the_cache(self):
         self.write("events_sample", [{"uid": "u1", "ts": 1, "type": "order", "amount": 500}])
         self.write("decisions_log", {"decisions": [{"uid": "u1", "ts": 1, "action": "pass"}]})

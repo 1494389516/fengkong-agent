@@ -173,9 +173,10 @@ def _reconcile() -> Optional[Dict]:
             })
         ticket = d["decision_id"] if online else "%s:%s" % (d["uid"], d["ts"])
         covered.add(ticket)
-        if (ticket, d["action"]) in counted:  # 日志重复行不能摊薄不一致率
+        row = (ticket, d["action"], d.get("decision_id"))
+        if row in counted:  # 日志重复行不能摊薄不一致率;判定 ID 不同则是两笔判定
             continue
-        counted.add((ticket, d["action"]))
+        counted.add(row)
         if local.get("degraded"):  # 重放降级 = 本地没真正评估,不可比
             skipped += 1
             continue
