@@ -242,13 +242,25 @@ Agent 的 token 预算按 `reset()` 划分案例：默认每案例累计 60,000 
 | `FK_ENGINE_EXTERNAL_BUDGET_MS` | 单次判定内远程引擎与模型调用的累计等待上限,默认 1000,最大 5000;不占用特征计算的 50 ms |
 | `FK_ENGINE_MODEL_URL` | 配置模型评分服务 |
 | `FK_FEATURE_ONLINE_MODULE` | 注入在线特征实现 |
-| `FK_TOOL_PACK` | 选择工具包，默认 `analyst` |
+| `FK_TOOL_PACK` | 固定工具包并关闭自动路由；未设置时默认包为 `analyst` |
+| `FK_AUTO_ROUTE=0` | 关闭自动路由（默认开启：问题明确时只发送对应的小工具包，拿不准或追问换主题时用默认包） |
 | `FK_TZ_OFFSET_HOURS` | 设置业务时区偏移，默认 `+8` |
 
 脱敏默认开启。只有私有化模型或受控测试才应显式关闭：
 
 ```bash
 FK_PRIVACY=0 python3 main.py
+```
+
+## Agent 评测
+
+`eval/agent_cases.json` 有 36 个黄金案例，均基于仓库样本数据，不是真实已复核案件。
+
+```bash
+python3 eval/agent_eval.py --offline      # 不需要 key，CI 会跑
+python3 eval/agent_eval.py --mode fixed   # 需要 DEEPSEEK_API_KEY
+python3 eval/agent_eval.py --mode auto
+python3 eval/agent_eval.py --compare
 ```
 
 ## 安全边界

@@ -114,10 +114,10 @@ class Agent:
         from .versioning import snapshot as _ver_snapshot
         # 默认 analyst:日常 Copilot 不把治理/Job/实验 schema 随行
         self.tool_pack = _packs.env_default()
-        # 可选自适应工具路由(FK_AUTO_ROUTE=1):新案例首轮按 route_query 选最小子包,
-        # 案例内锁定以保护前缀缓存;显式 FK_TOOL_PACK 或 set_pack 始终优先。
+        # 自适应工具路由(默认开,FK_AUTO_ROUTE=0 关闭):新案例首轮问题明确时选最小子包,
+        # 案例内锁定以保护前缀缓存,追问换主题时放宽回默认包;显式 FK_TOOL_PACK 或 set_pack 始终优先。
         self._auto_route = (
-            os.environ.get("FK_AUTO_ROUTE") == "1"
+            os.environ.get("FK_AUTO_ROUTE", "1") != "0"
             and not os.environ.get(_packs.PACK_ENV)
         )
         self._case_routed_pack: Optional[str] = None
@@ -156,20 +156,26 @@ class Agent:
     def _resolve_case_pack(self, user_input: str, on_notice=None) -> str:
         """新案例首轮按 route_query 选择最小工具包并锁定,同案例内复用以保前缀缓存。"""
         routed = getattr(self, "_case_routed_pack", None)
-        if routed:
-            return routed
         base_pack = getattr(self, "tool_pack", "analyst")
-        if not getattr(self, "_auto_route", False) or len(self.messages) > 1:
+        if (not getattr(self, "_auto_route", False)
+                or not isinstance(user_input, str) or not user_input.strip()
+                or (not routed and len(self.messages) > 1)):
+            return routed or base_pack
+        from .rag.router import is_continuation, suggest_pack
+        suggestion = suggest_pack(user_input[:2000])
+        if routed:
+            if (routed == base_pack or is_continuation(user_input)
+                    or suggestion["pack"] == routed):
+                return routed
+            # 包外工具调不到,追问换主题时必须放宽;只放宽一次,缓存前缀最多失效一次。
+            self._case_routed_pack = base_pack
+            if on_notice:
+                on_notice("自适应路由: 追问超出 %s,放宽到 pack=%s" % (routed, base_pack))
             return base_pack
-        if not isinstance(user_input, str) or not user_input.strip():
-            return base_pack
-        from .rag.router import suggest_pack
-        try:
-            suggestion = suggest_pack(user_input[:2000])
-        except ValueError:
+        self._last_route = suggestion["route"]
+        if suggestion["pack"] is None:
             return base_pack
         self._case_routed_pack = suggestion["pack"]
-        self._last_route = suggestion["route"]
         if on_notice:
             on_notice("自适应路由: %s -> pack=%s (案例内锁定)" % (
                 suggestion["route"]["primary"], self._case_routed_pack))

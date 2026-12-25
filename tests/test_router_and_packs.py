@@ -87,8 +87,8 @@ class RouterAndPacksTests(unittest.TestCase):
         self.assertEqual(ag._case_routed_pack, "graph")
         self.assertTrue(any("pack=graph" in n for n in notices))
 
-        # Second turn with strategy cues must KEEP the locked graph pack (cache prefix stability)
-        ag.ask("调整封禁规则阈值和策略")
+        # A same-topic follow-up keeps the locked pack (cache prefix stability)
+        ag.ask("继续")
         self.assertEqual(ag._case_routed_pack, "graph")
         self.assertEqual(seen_tool_sets[0], seen_tool_sets[1])
 
@@ -98,6 +98,50 @@ class RouterAndPacksTests(unittest.TestCase):
         ag.ask("调整封禁规则阈值和策略")
         self.assertEqual(ag._case_routed_pack, "strategy")
         self.assertNotEqual(seen_tool_sets[0], seen_tool_sets[2])
+
+    def test_follow_up_on_another_topic_widens_once_to_the_base_pack(self):
+        ag, seen = self._make_stub_agent()
+        ag.ask("排查共享设备团伙关联关系")
+        ag.ask("调整封禁规则阈值和策略")
+        self.assertEqual(ag._effective_pack(), "analyst")
+        self.assertIn("shadow_backtest", seen[1])
+        ag.ask("查看最近登录事件")
+        self.assertEqual(seen[1], seen[2])
+
+    def test_follow_up_without_known_cues_widens(self):
+        ag, seen = self._make_stub_agent()
+        ag.ask("排查共享设备团伙关联关系")
+        ag.ask("看看申诉队列")
+        self.assertIn("appeal_review", seen[1])
+
+    def test_unclear_question_keeps_the_base_pack(self):
+        for question in ("你好", "对手有没有在试探规则阈值?团伙有没有在扩张?"):
+            with self.subTest(question=question):
+                self.assertIsNone(suggest_pack(question)["pack"])
+                ag, _ = self._make_stub_agent()
+                ag.ask(question)
+                self.assertEqual(ag._effective_pack(), "analyst")
+
+    def test_write_request_without_entity_keeps_proposal_tools(self):
+        self.assertIsNone(suggest_pack("巡检灰名单,该升黑的提交加黑提案")["pack"])
+        self.assertEqual(suggest_pack("把 u_1002 拉黑")["pack"], "investigate")
+
+    def test_entity_question_with_backtest_keeps_the_base_pack(self):
+        self.assertIsNone(suggest_pack("u_1002 命中了哪些规则?顺便跑一下回测")["pack"])
+
+    def test_reconciliation_question_keeps_check_and_ticket_tools(self):
+        for question in ("查一下 u_1002,再对账确认本地模拟和生产决策是否一致", "查看最近登录事件,再对账",
+                         "看今天的日报,顺便对账", "列出还没解决的对账差异", "对账结果可信吗", "排查共享设备团伙关联,再对账"):
+            with self.subTest(question=question):
+                pack = suggest_pack(question)["pack"] or packs.DEFAULT_PACK
+                self.assertEqual(pack, "analyst")
+                self.assertLessEqual({"consistency_check", "mismatch_queue"}, packs.tool_names(pack))
+
+    def test_entity_questions_can_explain_rules_and_relations(self):
+        for question in ("u_1002 命中了哪条规则", "u_1003 是不是团伙", "dev_a1 关联了哪些账号"):
+            with self.subTest(question=question):
+                self.assertEqual(suggest_pack(question)["pack"], "investigate")
+        self.assertLessEqual({"rule_eval", "graph_relations"}, packs.tool_names("investigate"))
 
     @mock.patch("agent.tools.datasource.data_dir", return_value="/test")
     def test_scope_changes_reset_history_route_and_trajectory(self, _data_dir):
