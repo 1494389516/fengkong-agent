@@ -147,6 +147,8 @@ def _reconcile() -> Optional[Dict]:
     accounts = load_accounts()
     compared = agree = orphan = skipped = 0
     replayed = set()
+    covered = set()
+    counted = set()
     mismatches = []
     master_mismatches = []
     for d, local in (_replay_online(decisions) if online else _replay_log(decisions, events)):
@@ -168,16 +170,21 @@ def _reconcile() -> Optional[Dict]:
                 "log_score": log_score,
                 "master_score": acct.get("register_risk_score"),
             })
+        key = d["decision_id"] if online else "%s:%s" % (d["uid"], d["ts"])
+        covered.add(key)
+        if (key, d["action"]) in counted:  # 日志重复行不能摊薄不一致率
+            continue
+        counted.add((key, d["action"]))
         if local.get("degraded"):  # 重放降级 = 本地没真正评估,不可比
             skipped += 1
             continue
         compared += 1
-        replayed.add("%s:%s" % (d["uid"], d["ts"]))
+        replayed.add(key)
         if local["action"] == d["action"]:
             agree += 1
         else:
             mismatches.append({
-                "uid": d["uid"], "ts": d["ts"],
+                "key": key, "uid": d["uid"], "ts": d["ts"],
                 "local": local["action"], "prod": d["action"],
                 "local_rules": [h["rule_id"] for h in local["hits"]],
                 "prod_rules": d.get("rules", []),
@@ -197,7 +204,7 @@ def _reconcile() -> Optional[Dict]:
         "master_mismatches": master_mismatches,
         "orphan_decisions": orphan,
         # 在线事件与判定同事务提交,不存在只有事件没有判定的情况
-        "uncovered_events": 0 if online else len(events) - compared - skipped,
+        "uncovered_events": 0 if online else len(events) - len(covered),
         "skipped_decisions": skipped,
     }
     if unverified:
@@ -272,10 +279,9 @@ def _queue_stats(items) -> Dict[str, int]:
 
 def _update_mismatch_queue(mismatches, replayed) -> Dict[str, int]:
     """把本轮对账差异并入工单队列,返回队列统计。
-    键统一用字符串 "uid:ts"(与工单里的 key 字段一致,否则二次对账时
-    元组键查不到既有单,会把所有旧单当新单重开)。
+    键:在线判定用 decision_id(同账号同一时刻可有多笔),文件日志用 "uid:ts"。
     replayed:本轮实际重放过的键;没重放到的旧单保持原状,不算恢复。"""
-    current = {"%s:%s" % (m["uid"], m["ts"]): m for m in mismatches}
+    current = {m["key"]: m for m in mismatches}
     items = _load_queue()
     by_key = {it["key"]: it for it in items}
     out = []
@@ -345,7 +351,7 @@ def mismatch_queue(status: str = "", limit: int = 20):
     parameters={
         "type": "object",
         "properties": {
-            "key": {"type": "string", "description": "工单键 uid:ts"},
+            "key": {"type": "string", "description": "工单键,取 mismatch_queue 返回的 key"},
             "cause": {"type": "string", "enum": list(QUEUE_CAUSES),
                       "description": "差异根因分类"},
             "note": {"type": "string", "description": "处置说明,写入工单"},

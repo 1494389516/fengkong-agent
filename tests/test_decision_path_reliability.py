@@ -218,6 +218,22 @@ class OnlineReconcileTests(DecisionPathCase):
         self.assertEqual(ticket_status([], "reject"), "open")
         self.assertEqual(ticket_status([event, other], "pass"), "stale")
 
+    def test_simultaneous_online_decisions_get_separate_tickets(self):
+        now = time.time() - 1
+        ids = {self.decide(e, ts=now, device_id="emu")["decision_id"] for e in ("e1", "e2")}
+        self.write("device_intel", {"other": {"is_emulator": True}})
+        self.assertEqual(reconcile.reconcile()["mismatch_queue"]["open"], 2)
+        self.assertEqual({i["key"] for i in reconcile.mismatch_queue()["items"]}, ids)
+        reconcile.mismatch_resolve(min(ids), "known_diff")
+        self.assertEqual(reconcile.mismatch_queue()["stats"]["open"], 1)
+
+    def test_repeated_log_rows_count_one_event(self):
+        self.write("events_sample", [{"uid": "u%d" % i, "ts": i, "type": "login"} for i in (1, 2, 3)])
+        ok = {"uid": "u1", "ts": 1, "action": "pass"}
+        self.write("decisions_log", {"decisions": [ok, ok, ok, {"uid": "u2", "ts": 2, "action": "reject"}]})
+        result = reconcile.reconcile()
+        self.assertEqual((result["compared"], result["mismatch_rate"], result["uncovered_events"]), (2, 0.5, 1))
+
     def test_remote_decisions_are_compared_with_the_local_simulator(self):
         os.environ["FK_ENGINE_DRYRUN_URL"] = self.remote(0, {"action": "pass"})
         self.assertEqual(self.decide("e1", device_id="emu")["action"], "pass")
