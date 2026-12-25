@@ -97,3 +97,10 @@ class ModelOutputRecoveryTests(unittest.TestCase):
         self.assertEqual(sent[0]["max_tokens"], 200)
         agent.messages = sent[0]["messages"]
         self.assertLessEqual(agent._estimate_context_tokens(), 3000)
+
+    def test_retry_messages_count_toward_the_context_limit(self):
+        base = self.ask(text("好"))[3]
+        limit = base._estimate_context_tokens() + 100
+        written = '<tool_call>\n{"name": "data_health_check"}\n' + "账" * 500
+        with self.assertRaisesRegex(PermissionError, "context token budget"):
+            self.ask(text(written), text("好"), cfg={"context_token_budget": limit})

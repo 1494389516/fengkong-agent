@@ -23,7 +23,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from . import tools
 from .privacy import Tokenizer, privacy_enabled
@@ -281,9 +281,9 @@ class Agent:
     #   旧口径 chars/2 是 ASCII 假设,对中文重的证据链低估 25-30%,兜底会
     #   比预期晚触发 —— 保险丝晚炸不是保守是失效。仍是粗估:追求便宜和
     #   方向正确(宁可高估),精确对齐分词器不值得。
-    def _estimate_context_tokens(self) -> int:
+    def _estimate_context_tokens(self, extra: Sequence[Dict] = ()) -> int:
         total = 0.0
-        for m in self.messages:
+        for m in [*self.messages, *extra]:
             s = json.dumps(m, ensure_ascii=False, default=str)
             cjk = sum(1 for ch in s if "\u4e00" <= ch <= "\u9fff")
             total += cjk * 0.7 + (len(s) - cjk) * 0.25
@@ -345,15 +345,16 @@ class Agent:
             self.messages[i]["content"] = TRIM_PLACEHOLDER
         return True
 
-    def _enforce_context_budget(self, *, allow_checkpoint: bool, on_notice=None) -> bool:
-        """Keep the estimated message history below the cap before every API call."""
+    def _enforce_context_budget(self, *, allow_checkpoint: bool, on_notice=None,
+                                extra: Sequence[Dict] = ()) -> bool:
+        """Keep the estimated messages (history plus extra) below the cap before every API call."""
         budget = getattr(self, "context_token_budget", CONTEXT_EST_TOKEN_BUDGET)
-        if budget <= 0 or self._estimate_context_tokens() <= budget:
+        if budget <= 0 or self._estimate_context_tokens(extra) <= budget:
             return False
         compacted = self._checkpoint_now() if allow_checkpoint else False
-        if self._estimate_context_tokens() > budget:
+        if self._estimate_context_tokens(extra) > budget:
             compacted = self._force_trim_current_turn() or compacted
-        if self._estimate_context_tokens() > budget:
+        if self._estimate_context_tokens(extra) > budget:
             raise PermissionError("message context token budget exceeded before LLM request")
         if compacted and on_notice:
             on_notice("上下文估算超 %d tokens,已强制压缩(⑥ 兜底)"
@@ -500,7 +501,7 @@ class Agent:
         for round_index in range(min(MAX_TOOL_ROUNDS, getattr(self, "max_rounds", MAX_TOOL_ROUNDS))):
             self._trim_tool_messages()  # ④ 发送前裁剪
             compacted_this_ask = (self._enforce_context_budget(
-                allow_checkpoint=not compacted_this_ask, on_notice=on_notice)
+                allow_checkpoint=not compacted_this_ask, on_notice=on_notice, extra=repair)
                 or compacted_this_ask)
             _llm_t0 = time.monotonic()
             from .tools.capability import investigation_state
