@@ -65,7 +65,7 @@ _DUTY_CUES = ("日报", "值班", "巡检", "漂移", "对手", "对抗", "试�
               "drift", "incident", "daily")
 _TUNING_CUES = {"策略", "阈值", "回测", "影子", "试穿", "校准",
                 "policy", "threshold", "backtest", "shadow"}
-# consistency_check only lives in the strategy pack.
+# consistency_check is in the strategy pack, mismatch_queue in duty.
 _RECONCILE_CUES = ("对账", "一致", "对得上", "对不上", "consistency", "reconcil")
 _ENTITY_KINDS = ("UID", "DEV", "IP")
 
@@ -110,7 +110,7 @@ def suggest_pack(query):
             # Proposal tools are spread over several packs; only an entity pins them to investigate.
             return {"pack": None, "reason": "ambiguous", "route": route}
     if any(cue in query.casefold() for cue in _RECONCILE_CUES):
-        candidates.add("strategy")
+        candidates |= {"strategy", "duty"}
     if len(candidates) == 1:
         return {"pack": candidates.pop(), "reason": "matched", "route": route}
     return {"pack": None, "reason": "ambiguous" if candidates else "no_cues", "route": route}
