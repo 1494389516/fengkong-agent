@@ -218,7 +218,7 @@ DEPLOY.md              部署与生产接入说明
 
 测试脚本、黄金案例、恢复探针及对应测试 CI 已于 2026-10-09 移除，CI 仅保留 Python 语法编译检查。历史文档中的测试命令与结果对应当时提交，不代表当前分支仍提供这些入口；原文件可从 Git 历史恢复。运行时的鉴权、预算、审批和模型发布校验继续生效。
 
-Agent 的 token 预算按 `reset()` 划分案例：默认每案例累计 60,000 token，单次模型输出最多 2,048 token；消息历史另有 24,000 token 的估算上限。每次请求前会按输入估算值预留额度，返回后按模型报告的实际用量计费；模型未报告用量时，按估算输入加预留输出扣费。输入估算不能保证与供应商分词完全一致，因此单次响应实际超额时会记录违规并拒绝该响应，但已经发生的 API 消耗无法撤销。运行日志记录案例 ID，可关联多轮对话和摘要请求。
+Agent 的 token 预算可在 `config.yaml` 调整，按 `reset()` 划分案例：默认每案例累计 60,000 token，单次模型输出最多 2,048 token；消息历史另有 24,000 token 的估算上限。每次请求前会按输入估算值预留额度，返回后按模型报告的实际用量计费；模型未报告用量时，按估算输入加预留输出扣费。输入估算不能保证与供应商分词完全一致，因此单次响应实际超额时会记录违规并拒绝该响应，但已经发生的 API 消耗无法撤销。运行日志记录案例 ID，可关联多轮对话和摘要请求。
 
 ## 环境变量
 
@@ -251,6 +251,39 @@ Agent 的 token 预算按 `reset()` 划分案例：默认每案例累计 60,000 
 ```bash
 FK_PRIVACY=0 python3 main.py
 ```
+
+## 接入自建模型（千问 32B / vLLM）
+
+自建模型只用于 Agent Plane 的调查和解释，不参与在线判定。推理服务需要提供 OpenAI 兼容接口，并返回标准的 `tool_calls`。
+
+```bash
+vllm serve /path/to/model --served-model-name my-risk-model \
+  --max-model-len 40960 \
+  --enable-auto-tool-choice --tool-call-parser hermes \
+  --tool-strict-level parameter   # 约束参数格式；旧版 vLLM 没有此参数，去掉即可
+```
+
+| 基座 | 追加参数 |
+|---|---|
+| Qwen2.5 | 无 |
+| Qwen3 | `--reasoning-parser qwen3`；关闭思考再加 `--default-chat-template-kwargs '{"enable_thinking": false}'` |
+| QwQ-32B | `--reasoning-parser deepseek_r1` |
+
+以上解析器对应官方对话模板；改过模板或工具调用格式的模型，要换成匹配的解析器或自行注册。
+
+`config.yaml`：
+
+```yaml
+model: my-risk-model
+base_url: http://10.0.0.5:8000/v1   # 关闭脱敏时必须是 localhost 或内网 IP，内网域名会按公网处理
+context_token_budget: 24000
+case_token_budget: 60000
+max_response_tokens: 2048           # 开启思考时建议调大
+```
+
+上下文窗口要能装下 `context_token_budget` + 工具定义 + `max_response_tokens`。窗口较小时，调低前者，并设 `FK_TOOL_PACK=investigate`。`DEEPSEEK_API_KEY` 不能为空；服务端没有设 key 时可填任意值。
+
+模型输出格式出错时，工具不会执行：参数不是 JSON 对象会返回错误让模型重试；工具调用写成 `<tool_call>` 文本会重试一次，仍然出错就在回答开头注明，此时应检查解析器。
 
 ## Agent 评测
 
