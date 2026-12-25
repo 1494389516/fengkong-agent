@@ -190,7 +190,7 @@ def _reconcile() -> Optional[Dict]:
     result = {
         "compared": compared,
         "agree": agree,
-        "mismatch_rate": rate,
+        "mismatch_rate": None if unverified else rate,
         "max_sim_mismatch_rate": threshold,
         "trusted": not unverified and rate <= threshold,
         "mismatches": mismatches,
@@ -397,4 +397,4 @@ def consistency_check():
     if r is None:
         return {"available": False,
                 "note": "当前数据集无可比对的生产决策日志,对账不可用;模拟结论请标注'未对账'"}
-    return {"available": True, **r}
+    return {"available": r["mismatch_rate"] is not None, **r}

@@ -248,6 +248,8 @@ class OnlineReconcileTests(DecisionPathCase):
                 self.assertEqual((result["compared"], result["skipped_decisions"], result["trusted"]),
                                  (count - 1, 1, trusted))
                 self.assertIn("integrity_warning", result)
+                self.assertEqual(result["mismatch_rate"], 0.0 if trusted else None)
+                self.assertEqual(reconcile.consistency_check()["available"], trusted)
 
     def test_policy_bundle_activation_refreshes_the_file_log_result(self):
         self.write("events_sample", [{"uid": "u1", "ts": 1, "type": "order", "amount": 500}])
