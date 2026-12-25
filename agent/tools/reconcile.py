@@ -34,7 +34,7 @@ _cache: Dict = {}
 # 设备指纹但对账仍吐旧的一致率,失信标记全部失真。
 _STATE_FILES = ("events_sample.json", "decisions_log.json", "thresholds.json",
                 "blacklist.json", "accounts.json", "device_intel.json",
-                "strategy_registry.json", "model_registry.json")
+                "strategy_registry.json", "model_registry.json", "model_scores.json")
 
 
 def _state_key():

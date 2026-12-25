@@ -211,6 +211,15 @@ class OnlineReconcileTests(DecisionPathCase):
         self.write("decisions_log", {"decisions": [{"uid": "u1", "ts": 1, "action": "pass"}]})
         self.assertEqual(reconcile.reconcile()["mismatches"][0]["local"], "reject")
 
+    def test_model_score_update_refreshes_the_result(self):
+        self.write("model_registry", [{"name": "m", "version": "1", "status": "champion"}])
+        self.write("model_scores", {"u1": {"score": 0.1, "model_version": "m 1"}})
+        os.environ["FK_ENGINE_DRYRUN_URL"] = self.remote(0, {"action": "pass"})
+        self.decide("e1")
+        self.assertTrue(reconcile.reconcile()["trusted"])
+        self.write("model_scores", {"u1": {"score": 0.99, "model_version": "m 1"}})
+        self.assertFalse(reconcile.reconcile()["trusted"])
+
     def test_delayed_event_replays_the_recorded_policy(self):
         now = time.time()
         versions = [{"version": 1, "effective_from": 0, "values": {}},
