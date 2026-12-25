@@ -150,23 +150,12 @@ def _reconcile() -> Optional[Dict]:
     mismatches = []
     master_mismatches = []
     for d, local in (_replay_online(decisions) if online else _replay_log(decisions, events)):
-        if local is None or local.get("degraded"):
-            if online or local is not None:  # 重放降级 = 本地没真正评估,不可比
+        if local is None:
+            if online:
                 skipped += 1
             else:
                 orphan += 1  # 日志有、事件表没有:数据面就没对齐
             continue
-        compared += 1
-        replayed.add("%s:%s" % (d["uid"], d["ts"]))
-        if local["action"] == d["action"]:
-            agree += 1
-        else:
-            mismatches.append({
-                "uid": d["uid"], "ts": d["ts"],
-                "local": local["action"], "prod": d["action"],
-                "local_rules": [h["rule_id"] for h in local["hits"]],
-                "prod_rules": d.get("rules", []),
-            })
         # 主档完整性:注册分是注册时刻的历史事实,生产决策当时记录的分
         # 必须与现在主档一致 —— 不一致意味着主档被事后改写、或生产用了
         # 另一版打分,历史被动过,R005 这类消费分数的规则地基就不稳
@@ -179,7 +168,22 @@ def _reconcile() -> Optional[Dict]:
                 "log_score": log_score,
                 "master_score": acct.get("register_risk_score"),
             })
-    if not compared and (online or skipped):
+        if local.get("degraded"):  # 重放降级 = 本地没真正评估,不可比
+            skipped += 1
+            continue
+        compared += 1
+        replayed.add("%s:%s" % (d["uid"], d["ts"]))
+        if local["action"] == d["action"]:
+            agree += 1
+        else:
+            mismatches.append({
+                "uid": d["uid"], "ts": d["ts"],
+                "local": local["action"], "prod": d["action"],
+                "local_rules": [h["rule_id"] for h in local["hits"]],
+                "prod_rules": d.get("rules", []),
+            })
+    unverified = not compared and (online or skipped)
+    if unverified and not master_mismatches:
         return None  # 零样本不能给出"可信"
     rate = round(len(mismatches) / compared, 4) if compared else 0.0
     threshold = active_policy()["max_sim_mismatch_rate"]
@@ -188,7 +192,7 @@ def _reconcile() -> Optional[Dict]:
         "agree": agree,
         "mismatch_rate": rate,
         "max_sim_mismatch_rate": threshold,
-        "trusted": rate <= threshold,
+        "trusted": not unverified and rate <= threshold,
         "mismatches": mismatches,
         "master_mismatches": master_mismatches,
         "orphan_decisions": orphan,
@@ -196,7 +200,9 @@ def _reconcile() -> Optional[Dict]:
         "uncovered_events": 0 if online else len(events) - compared - skipped,
         "skipped_decisions": skipped,
     }
-    if not result["trusted"]:
+    if unverified:
+        result["warning"] = "没有可比样本,无法判断本地模拟是否与生产一致"
+    elif not result["trusted"]:
         result["warning"] = (
             "模拟器失信:本地模拟与生产决策不一致率 %.1f%% 超过阈值 %.1f%%,"
             "回测/影子/校准等模拟类结论不可作为变更依据,先排查规则与阈值是否与生产同步"

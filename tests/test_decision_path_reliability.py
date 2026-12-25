@@ -233,6 +233,22 @@ class OnlineReconcileTests(DecisionPathCase):
         self.assertEqual((result["compared"], result["skipped_decisions"], result["uncovered_events"]),
                          (1, 1, 0))
 
+    def test_degraded_replay_still_checks_the_registration_score(self):
+        self.write("model_registry", [{"name": "m", "version": "1", "status": "champion"}])
+        self.write("model_scores", {"u2": {"score": 0.1, "model_version": "m 1"}})
+        self.write("accounts", {"u1": {"register_risk_score": 10}})
+        events = [{"uid": "u1", "ts": 1, "type": "login"}, {"uid": "u2", "ts": 2, "type": "login"}]
+        log = [{"uid": "u1", "ts": 1, "action": "pass", "register_risk_score": 90},
+               {"uid": "u2", "ts": 2, "action": "pass"}]
+        for count, trusted in ((2, True), (1, False)):
+            with self.subTest(count=count):
+                self.write("events_sample", events[:count])
+                self.write("decisions_log", {"decisions": log[:count]})
+                result = reconcile.reconcile()
+                self.assertEqual((result["compared"], result["skipped_decisions"], result["trusted"]),
+                                 (count - 1, 1, trusted))
+                self.assertIn("integrity_warning", result)
+
     def test_policy_bundle_activation_refreshes_the_file_log_result(self):
         self.write("events_sample", [{"uid": "u1", "ts": 1, "type": "order", "amount": 500}])
         self.write("decisions_log", {"decisions": [{"uid": "u1", "ts": 1, "action": "pass"}]})
