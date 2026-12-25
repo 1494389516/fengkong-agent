@@ -171,21 +171,21 @@ def _reconcile() -> Optional[Dict]:
                 "log_score": log_score,
                 "master_score": acct.get("register_risk_score"),
             })
-        key = d["decision_id"] if online else "%s:%s" % (d["uid"], d["ts"])
-        covered.add(key)
-        if (key, d["action"]) in counted:  # 日志重复行不能摊薄不一致率
+        ticket = d["decision_id"] if online else "%s:%s" % (d["uid"], d["ts"])
+        covered.add(ticket)
+        if (ticket, d["action"]) in counted:  # 日志重复行不能摊薄不一致率
             continue
-        counted.add((key, d["action"]))
+        counted.add((ticket, d["action"]))
         if local.get("degraded"):  # 重放降级 = 本地没真正评估,不可比
             skipped += 1
             continue
         compared += 1
-        replayed.add(key)
+        replayed.add(ticket)
         if local["action"] == d["action"]:
             agree += 1
         else:
             mismatches.append({
-                "key": key, "uid": d["uid"], "ts": d["ts"],
+                "key": ticket, "uid": d["uid"], "ts": d["ts"],
                 "local": local["action"], "prod": d["action"],
                 "local_rules": [h["rule_id"] for h in local["hits"]],
                 "prod_rules": d.get("rules", []),

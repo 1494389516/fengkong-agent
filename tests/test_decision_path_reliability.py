@@ -154,7 +154,7 @@ class OnlineReconcileTests(DecisionPathCase):
         result = reconcile.reconcile()
         self.assertEqual((result["compared"], result["agree"], result["skipped_decisions"]), (13, 13, 0))
         self.assertTrue(result["trusted"])
-        self.assertEqual(reconcile.reconcile(), result)
+        self.assertIs(reconcile.reconcile(), result)
 
     def test_drift_from_online_decisions_is_distrusted_and_refreshed(self):
         self.decide("e1", device_id="emu")
@@ -237,7 +237,9 @@ class OnlineReconcileTests(DecisionPathCase):
     def test_threshold_override_neither_reads_nor_writes_the_cache(self):
         self.write("events_sample", [{"uid": "u1", "ts": 1, "type": "order", "amount": 500}])
         self.write("decisions_log", {"decisions": [{"uid": "u1", "ts": 1, "action": "pass"}]})
-        self.assertTrue(reconcile.reconcile()["trusted"])
+        cached = reconcile.reconcile()
+        self.assertTrue(cached["trusted"])
+        self.assertIs(reconcile.reconcile(), cached)
         previous = policy.set_overrides({"r003_high_amount": 100})
         try:
             self.assertFalse(reconcile.reconcile()["trusted"])
