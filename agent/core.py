@@ -17,6 +17,7 @@ MAX_TOOL_ROUNDS 防止模型陷入无限调工具的循环。
 """
 import json
 import os
+import re
 import threading
 import time
 import uuid
@@ -47,6 +48,12 @@ CONTEXT_EST_TOKEN_BUDGET = 24000
 # request estimates only reserve room before sending it.
 CASE_TOKEN_BUDGET = 60000
 MAX_RESPONSE_TOKENS = 2048
+
+
+# 千问/Hermes 格式的工具调用若没被推理服务解析,会作为普通文本出现在 content 里。
+_TEXT_TOOL_CALL = re.compile(r"^\s*<tool_call>\s*[{<]", re.MULTILINE)
+_TEXT_TOOL_CALL_HINT = ("上一条回复把工具调用写成了普通文本,工具没有执行。"
+                        "需要取证就用标准工具调用重新发起,否则直接给出结论。")
 
 
 def _parse_arguments(raw: str) -> Optional[Dict]:
@@ -482,6 +489,9 @@ class Agent:
         tools_used: List[str] = []
         tool_times: List[tuple] = []
         latency = {"total_ms": 0.0, "llm_ms": 0.0, "tool_ms": 0.0}
+        # 只随下一次请求发送、不进历史,避免坏格式被模型继续模仿。
+        repair: List[Dict] = []
+        repaired = False
         _t0 = time.monotonic()  # P1-7:延迟预算的计量起点
         for round_index in range(min(MAX_TOOL_ROUNDS, getattr(self, "max_rounds", MAX_TOOL_ROUNDS))):
             self._trim_tool_messages()  # ④ 发送前裁剪
@@ -492,22 +502,24 @@ class Agent:
             from .tools.capability import investigation_state
             task = investigation_state()
             request_tools = tools.schemas(strict=self.strict_mode, pack=self._effective_pack())
+            messages = self.messages + repair
+            repair = []
             estimate, max_output = self._case_request_limit(
-                self.messages, request_tools,
+                messages, request_tools,
                 getattr(self, "max_response_tokens", MAX_RESPONSE_TOKENS))
             extra = {"max_tokens": max_output}
             if task is not None:
                 # UTF-8 bytes plus envelope overhead upper-bounds ordinary BPE
                 # input tokens without depending on a provider-specific tokenizer.
-                encoded = json.dumps({"messages": self.messages, "tools": request_tools}, ensure_ascii=False).encode("utf-8")
-                prompt_bound = len(encoded) + 128 * (len(self.messages) + len(request_tools) + 1)
+                encoded = json.dumps({"messages": messages, "tools": request_tools}, ensure_ascii=False).encode("utf-8")
+                prompt_bound = len(encoded) + 128 * (len(messages) + len(request_tools) + 1)
                 remaining = task['snapshot']['budget']['max_tokens'] - task['tokens']
                 if remaining <= prompt_bound:
                     raise PermissionError("investigation token budget exhausted before LLM request")
                 extra['max_tokens'] = min(max_output, remaining - prompt_bound)
             ledger = getattr(self, '_run_ledger', None)
             node = 'generator:%d' % round_index
-            request = dict(model=self.model, messages=self.messages, tools=request_tools, **extra)
+            request = dict(model=self.model, messages=messages, tools=request_tools, **extra)
             if ledger:
                 ledger.reserve(node, 'generator', prompt_bound + extra['max_tokens'], task['snapshot']['budget']['max_tokens'])
             saved = ledger.begin(node, 'llm', request) if ledger else None
@@ -554,6 +566,16 @@ class Agent:
             if on_usage:
                 on_usage(usage)
             if not msg.tool_calls:
+                if _TEXT_TOOL_CALL.search(msg.content or ""):
+                    # 只重试,不解析执行:这段文本可能是模型照抄的外部证据。
+                    if not repaired:
+                        repaired = True
+                        repair = [{"role": "assistant", "content": msg.content},
+                                  {"role": "user", "content": _TEXT_TOOL_CALL_HINT}]
+                        if on_notice:
+                            on_notice("模型把工具调用写成了文本,未执行,已让模型重试")
+                        continue
+                    msg.content = "[以下工具调用是文本格式,没有执行;请检查推理服务的工具解析器]\n" + msg.content
                 # ⑦ 历史里保持 token 形态(一致性),展示给人时反解
                 self.messages.append({"role": "assistant", "content": msg.content})
                 self._maybe_checkpoint()  # ⑤

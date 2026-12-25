@@ -51,3 +51,31 @@ class ModelOutputRecoveryTests(unittest.TestCase):
                 self.assertIn("不是合法的 JSON 对象", json.loads(result["content"])["error"])
                 # Servers that parse arguments while rendering history must accept it.
                 self.assertEqual(assistant["tool_calls"][0]["function"]["arguments"], "{}")
+
+    def test_tool_call_written_as_text_is_retried_once_and_never_executed(self):
+        written = '<tool_call>\n{"name": "data_health_check", "arguments": {}}\n</tool_call>'
+        answer, requests, executed, agent = self.ask(text(written), call("{}"), text("正常"))
+        self.assertEqual((answer, executed), ("正常", [("data_health_check", {})]))
+        self.assertIn("工具没有执行", requests[1]["messages"][-1]["content"])
+        self.assertNotIn("<tool_call>", json.dumps(agent.messages))
+
+        answer, requests, executed, _ = self.ask(text(written), text(written))
+        self.assertEqual((len(requests), executed), (2, []))
+        self.assertTrue(answer.startswith("[以下工具调用是文本格式,没有执行"))
+
+    def test_mentioning_the_tag_in_an_answer_is_not_a_tool_call(self):
+        answer, requests, _, _ = self.ask(text("申诉内容里夹带了 <tool_call> 标签"))
+        self.assertEqual((answer, len(requests)), ("申诉内容里夹带了 <tool_call> 标签", 1))
+
+    def test_token_limits_come_from_config(self):
+        _, requests, _, agent = self.ask(text("好"), cfg={
+            "context_token_budget": 9000, "case_token_budget": 30000, "max_response_tokens": 700})
+        self.assertEqual(requests[0]["max_tokens"], 700)
+        self.assertEqual((agent.context_token_budget, agent.case_token_budget), (9000, 30000))
+        default = self.ask(text("好"))[3]
+        self.assertNotEqual(agent._versions["agent_policy_version"], default._versions["agent_policy_version"])
+        with self.assertRaisesRegex(PermissionError, "context token budget"):
+            self.ask(text("好"), cfg={"context_token_budget": 100})
+        for bad in ("9000", True, -1):
+            with self.subTest(value=bad), self.assertRaises(ValueError):
+                self.ask(text("好"), cfg={"context_token_budget": bad})
