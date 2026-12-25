@@ -22,7 +22,6 @@ from typing import Dict, Optional
 from . import tool
 from .datasource import data_dir, load_accounts, load_decisions, load_events
 from .policy import active_policy, known_version, replay_version
-from .rules import rule_eval
 
 QUEUE_CAUSES = ("policy_sync_lag", "sim_bug", "data_lag", "known_diff", "other")
 QUEUE_STATES = ("open", "resolved", "stale")
@@ -113,10 +112,11 @@ def _replay_online(decisions):
 
 
 def _replay_log(decisions, events):
+    from ..engine import simulate_local
     for d in decisions:
         ev = events.get((d["uid"], d["ts"]))
         # 默认回放口径:当时的特征 + 当时的本地策略版本
-        yield d, rule_eval(ev) if ev is not None else None
+        yield d, simulate_local(ev) if ev is not None else None
 
 
 def reconcile() -> Optional[Dict]:

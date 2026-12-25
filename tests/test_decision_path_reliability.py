@@ -205,6 +205,12 @@ class OnlineReconcileTests(DecisionPathCase):
             {"decision_id": "d1", "uid": "u1", "ts": 1, "action": "pass"}]})
         self.assertEqual(reconcile.reconcile()["compared"], 1)
 
+    def test_file_log_is_compared_with_the_local_simulator(self):
+        os.environ["FK_ENGINE_DRYRUN_URL"] = self.remote(0, {"action": "pass"})
+        self.write("events_sample", [{"uid": "u1", "ts": 1, "type": "login", "device_id": "emu"}])
+        self.write("decisions_log", {"decisions": [{"uid": "u1", "ts": 1, "action": "pass"}]})
+        self.assertEqual(reconcile.reconcile()["mismatches"][0]["local"], "reject")
+
     def test_delayed_event_replays_the_recorded_policy(self):
         now = time.time()
         versions = [{"version": 1, "effective_from": 0, "values": {}},
