@@ -79,3 +79,21 @@ class ModelOutputRecoveryTests(unittest.TestCase):
         for bad in ("9000", True, -1):
             with self.subTest(value=bad), self.assertRaises(ValueError):
                 self.ask(text("好"), cfg={"context_token_budget": bad})
+
+    def test_history_summary_respects_configured_limits(self):
+        agent = self.ask(text("好"), cfg={"context_token_budget": 3000, "max_response_tokens": 200})[3]
+        agent.messages[1:] = [{"role": role, "content": "账" * 500}
+                              for _ in range(10) for role in ("user", "assistant")] + [
+                                  {"role": "user", "content": "继续"}]
+        sent = []
+
+        def create(**request):
+            sent.append(request)
+            return SimpleNamespace(choices=[SimpleNamespace(message=text("摘要"))], usage=SimpleNamespace(
+                prompt_tokens=10, completion_tokens=5, total_tokens=15))
+
+        agent.client.chat.completions.create = create
+        self.assertTrue(agent._checkpoint_now())
+        self.assertEqual(sent[0]["max_tokens"], 200)
+        agent.messages = sent[0]["messages"]
+        self.assertLessEqual(agent._estimate_context_tokens(), 3000)
