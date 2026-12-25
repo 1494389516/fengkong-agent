@@ -87,8 +87,8 @@ class RouterAndPacksTests(unittest.TestCase):
         self.assertEqual(ag._case_routed_pack, "graph")
         self.assertTrue(any("pack=graph" in n for n in notices))
 
-        # Second turn with strategy cues must KEEP the locked graph pack (cache prefix stability)
-        ag.ask("调整封禁规则阈值和策略")
+        # A same-topic follow-up keeps the locked pack (cache prefix stability)
+        ag.ask("继续")
         self.assertEqual(ag._case_routed_pack, "graph")
         self.assertEqual(seen_tool_sets[0], seen_tool_sets[1])
 
@@ -98,6 +98,29 @@ class RouterAndPacksTests(unittest.TestCase):
         ag.ask("调整封禁规则阈值和策略")
         self.assertEqual(ag._case_routed_pack, "strategy")
         self.assertNotEqual(seen_tool_sets[0], seen_tool_sets[2])
+
+    def test_follow_up_on_another_topic_widens_once_to_the_base_pack(self):
+        ag, seen = self._make_stub_agent()
+        ag.ask("排查共享设备团伙关联关系")
+        ag.ask("调整封禁规则阈值和策略")
+        self.assertEqual(ag._effective_pack(), "analyst")
+        self.assertIn("shadow_backtest", seen[1])
+        ag.ask("查看最近登录事件")
+        self.assertEqual(seen[1], seen[2])
+
+    def test_unclear_question_keeps_the_base_pack(self):
+        for question in ("你好", "对手有没有在试探规则阈值?团伙有没有在扩张?"):
+            with self.subTest(question=question):
+                self.assertIsNone(suggest_pack(question)["pack"])
+                ag, _ = self._make_stub_agent()
+                ag.ask(question)
+                self.assertEqual(ag._effective_pack(), "analyst")
+
+    def test_entity_questions_can_explain_rules_and_relations(self):
+        for question in ("u_1002 命中了哪条规则", "u_1003 是不是团伙", "dev_a1 关联了哪些账号"):
+            with self.subTest(question=question):
+                self.assertEqual(suggest_pack(question)["pack"], "investigate")
+        self.assertLessEqual({"rule_eval", "graph_relations"}, packs.tool_names("investigate"))
 
     @mock.patch("agent.tools.datasource.data_dir", return_value="/test")
     def test_scope_changes_reset_history_route_and_trajectory(self, _data_dir):
