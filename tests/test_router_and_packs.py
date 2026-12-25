@@ -108,6 +108,12 @@ class RouterAndPacksTests(unittest.TestCase):
         ag.ask("查看最近登录事件")
         self.assertEqual(seen[1], seen[2])
 
+    def test_follow_up_without_known_cues_widens(self):
+        ag, seen = self._make_stub_agent()
+        ag.ask("排查共享设备团伙关联关系")
+        ag.ask("看看申诉队列")
+        self.assertIn("appeal_review", seen[1])
+
     def test_unclear_question_keeps_the_base_pack(self):
         for question in ("你好", "对手有没有在试探规则阈值?团伙有没有在扩张?"):
             with self.subTest(question=question):

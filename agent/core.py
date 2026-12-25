@@ -161,10 +161,10 @@ class Agent:
                 or not isinstance(user_input, str) or not user_input.strip()
                 or (not routed and len(self.messages) > 1)):
             return routed or base_pack
-        from .rag.router import suggest_pack
+        from .rag.router import is_continuation, suggest_pack
         suggestion = suggest_pack(user_input[:2000])
         if routed:
-            if (routed == base_pack or suggestion["reason"] == "no_cues"
+            if (routed == base_pack or is_continuation(user_input)
                     or suggestion["pack"] == routed):
                 return routed
             # 包外工具调不到,追问换主题时必须放宽;只放宽一次,缓存前缀最多失效一次。

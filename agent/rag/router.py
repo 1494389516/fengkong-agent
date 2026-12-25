@@ -72,6 +72,15 @@ def _has_entity(query):
     return any(pattern.search(query) for kind, pattern in _PATTERNS if kind in _ENTITY_KINDS)
 
 
+_CONTINUATIONS = {"继续", "接着", "接着说", "好", "好的", "嗯", "可以", "行", "是", "是的", "对",
+                  "然后呢", "还有吗", "谢谢", "ok", "yes", "continue", "go on"}
+
+
+def is_continuation(query):
+    """True for a bare "go on" that cannot need a tool from another pack."""
+    return query.casefold().strip(" \t\r\n。.,，!！?？~") in _CONTINUATIONS
+
+
 def suggest_pack(query):
     """Suggest the one narrow tool pack that clearly fits, or pack=None.
 
