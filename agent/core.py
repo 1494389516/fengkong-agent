@@ -54,6 +54,8 @@ MAX_RESPONSE_TOKENS = 2048
 _TEXT_TOOL_CALL = re.compile(r"^\s*<tool_call>\s*[{<]", re.MULTILINE)
 _TEXT_TOOL_CALL_HINT = ("上一条回复把工具调用写成了普通文本,工具没有执行。"
                         "需要取证就用标准工具调用重新发起,否则直接给出结论。")
+_EMPTY_ANSWER_HINT = ("上一条回复没有正文,也没有工具调用。"
+                      "请缩短思考:需要取证就发起工具调用,否则直接给出结论。")
 
 
 def _parse_arguments(raw: str) -> Optional[Dict]:
@@ -590,6 +592,14 @@ class Agent:
                             on_notice("模型把工具调用写成了文本,未执行,已让模型重试")
                         continue
                     msg.content = "[以下工具调用是文本格式,没有执行;请检查推理服务的工具解析器]\n" + msg.content
+                elif not (msg.content or "").strip():
+                    if not repaired:
+                        repaired = True
+                        repair = [{"role": "user", "content": _EMPTY_ANSWER_HINT}]
+                        if on_notice:
+                            on_notice("模型返回空回答,已让模型重试")
+                        continue
+                    msg.content = "[模型没有给出结论;思考内容可能用完了输出上限,可调大 max_response_tokens]"
                 # ⑦ 历史里保持 token 形态(一致性),展示给人时反解
                 self.messages.append({"role": "assistant", "content": msg.content})
                 self._maybe_checkpoint()  # ⑤

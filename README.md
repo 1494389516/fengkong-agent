@@ -271,7 +271,7 @@ vllm serve /path/to/model --served-model-name my-risk-model \
 | Qwen3 | `--tool-call-parser hermes --reasoning-parser qwen3`；关闭思考再加 `--default-chat-template-kwargs '{"enable_thinking": false}'` |
 | QwQ-32B | `--tool-call-parser hermes --reasoning-parser deepseek_r1` |
 
-Qwen4 默认以 `high` 强度思考，思考内容也占用 `max_response_tokens`；上限太小时，模型可能还没给出结论就被截断，返回空回答。
+Qwen4 默认以 `high` 强度思考，思考内容也占用 `max_response_tokens`；上限太小时，模型可能还没给出结论就被截断。遇到空回答，Agent 会重试一次，仍为空就提示没有结论，此时应调大上限。
 
 以上解析器对应官方对话模板；改过模板或工具调用格式的模型，要换成匹配的解析器或自行注册。
 

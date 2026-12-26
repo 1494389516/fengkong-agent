@@ -63,6 +63,17 @@ class ModelOutputRecoveryTests(unittest.TestCase):
         self.assertEqual((len(requests), executed), (2, []))
         self.assertTrue(answer.startswith("[以下工具调用是文本格式,没有执行"))
 
+    def test_empty_answer_is_retried_once_then_reported(self):
+        for empty in (None, "", " \n"):
+            with self.subTest(content=empty):
+                answer, requests, executed, agent = self.ask(text(empty), call("{}"), text("正常"))
+                self.assertEqual((answer, executed), ("正常", [("data_health_check", {})]))
+                self.assertIn("没有正文", requests[1]["messages"][-1]["content"])
+                self.assertNotIn("没有正文", json.dumps(agent.messages, ensure_ascii=False))
+        answer, requests, executed, _ = self.ask(text(None), text(""))
+        self.assertEqual((len(requests), executed), (2, []))
+        self.assertTrue(answer.startswith("[模型没有给出结论"))
+
     def test_mentioning_the_tag_in_an_answer_is_not_a_tool_call(self):
         answer, requests, _, _ = self.ask(text("申诉内容里夹带了 <tool_call> 标签"))
         self.assertEqual((answer, len(requests)), ("申诉内容里夹带了 <tool_call> 标签", 1))
