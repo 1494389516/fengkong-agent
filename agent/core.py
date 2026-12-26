@@ -282,8 +282,12 @@ class Agent:
     #   比预期晚触发 —— 保险丝晚炸不是保守是失效。仍是粗估:追求便宜和
     #   方向正确(宁可高估),精确对齐分词器不值得。
     def _estimate_context_tokens(self, extra: Sequence[Dict] = ()) -> int:
+        return self._estimate_tokens([*self.messages, *extra])
+
+    @staticmethod
+    def _estimate_tokens(messages: Sequence[Dict]) -> int:
         total = 0.0
-        for m in [*self.messages, *extra]:
+        for m in messages:
             s = json.dumps(m, ensure_ascii=False, default=str)
             cjk = sum(1 for ch in s if "\u4e00" <= ch <= "\u9fff")
             total += cjk * 0.7 + (len(s) - cjk) * 0.25
@@ -305,16 +309,21 @@ class Agent:
             return False
         convo = "\n".join(
             "%s: %s" % (m["role"], (m.get("content") or "")[:500]) for m in body
-        )
-        # 每字最多约 0.7 token,字符数不超过上限即可保证摘要请求也装得下。
-        budget = getattr(self, "context_token_budget", CONTEXT_EST_TOKEN_BUDGET)
-        convo = convo[-(min(16000, budget) if budget > 0 else 16000):]
+        )[-16000:]
         summary_messages = [
             {"role": "system", "content":
                 "把下面的风控分析对话压成要点摘要,保留:关键结论、命中的名单/规则、"
                 "涉及的 uid/ip/设备及其风险判定;丢弃工具调用的过程细节。"},
             {"role": "user", "content": convo},
         ]
+        # 摘要请求本身超限时才从最早处裁剪;能放下就完整保留。
+        budget = getattr(self, "context_token_budget", CONTEXT_EST_TOKEN_BUDGET)
+        while budget > 0 and convo:
+            over = self._estimate_tokens(summary_messages) - budget
+            if over <= 0:
+                break
+            convo = convo[over:]
+            summary_messages[1]["content"] = convo
         estimate, max_output = self._case_request_limit(
             summary_messages, [], min(1024, getattr(self, "max_response_tokens", MAX_RESPONSE_TOKENS)))
         resp = self.client.chat.completions.create(

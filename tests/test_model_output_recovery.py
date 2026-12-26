@@ -80,11 +80,11 @@ class ModelOutputRecoveryTests(unittest.TestCase):
             with self.subTest(value=bad), self.assertRaises(ValueError):
                 self.ask(text("好"), cfg={"context_token_budget": bad})
 
-    def test_history_summary_respects_configured_limits(self):
+    def summarize(self, contents):
+        """Compacts the given history with a 3000-token budget; returns (request, estimated tokens)."""
         agent = self.ask(text("好"), cfg={"context_token_budget": 3000, "max_response_tokens": 200})[3]
-        agent.messages[1:] = [{"role": role, "content": "账" * 500}
-                              for _ in range(10) for role in ("user", "assistant")] + [
-                                  {"role": "user", "content": "继续"}]
+        agent.messages[1:] = [{"role": ("user", "assistant")[i % 2], "content": content}
+                              for i, content in enumerate(contents)] + [{"role": "user", "content": "继续"}]
         sent = []
 
         def create(**request):
@@ -94,9 +94,18 @@ class ModelOutputRecoveryTests(unittest.TestCase):
 
         agent.client.chat.completions.create = create
         self.assertTrue(agent._checkpoint_now())
-        self.assertEqual(sent[0]["max_tokens"], 200)
-        agent.messages = sent[0]["messages"]
-        self.assertLessEqual(agent._estimate_context_tokens(), 3000)
+        return sent[0], agent._estimate_tokens(sent[0]["messages"])
+
+    def test_history_summary_respects_configured_limits(self):
+        request, tokens = self.summarize(["账" * 500] * 19 + ["最新证据"])
+        self.assertEqual(request["max_tokens"], 200)
+        self.assertLessEqual(tokens, 3000)
+        self.assertGreater(tokens, 2900)
+        self.assertTrue(request["messages"][1]["content"].endswith("最新证据"))
+
+    def test_history_summary_keeps_all_evidence_that_fits(self):
+        request, _ = self.summarize(["首条证据"] + ["a" * 490] * 9)
+        self.assertIn("首条证据", request["messages"][1]["content"])
 
     def test_retry_messages_count_toward_the_context_limit(self):
         base = self.ask(text("好"))[3]
