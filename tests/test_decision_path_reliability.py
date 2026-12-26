@@ -11,6 +11,7 @@ from unittest import mock
 
 import serve
 from agent import engine, runtime_bundle
+from agent.compute_admission import DEFAULT_CONTRACT
 from agent.compute_budget import ComputeBudgetExceeded, feature_budget
 from agent.tools import policy, reconcile
 from agent.tools.datasource import event_snapshot, load_decisions
@@ -33,6 +34,10 @@ class DecisionPathCase(unittest.TestCase):
         self.addCleanup(patcher.stop)
         for name in ("FK_AUTH_CONFIG", "FK_ENGINE_DRYRUN_URL", "FK_ENGINE_MODEL_URL"):
             os.environ.pop(name, None)
+        # The production 50 ms deadline is wall-clock time, so slow CI runners would hit it.
+        deadline = mock.patch.dict(DEFAULT_CONTRACT, {"deadline_ms": 500})
+        deadline.start()
+        self.addCleanup(deadline.stop)
         engine.reset_circuit()
         self.addCleanup(engine.reset_circuit)
         reconcile._cache.clear()
@@ -108,14 +113,14 @@ class MissingRuleDataTests(DecisionPathCase):
 class RemoteBudgetTests(DecisionPathCase):
     def test_remote_engine_slower_than_feature_deadline_is_used(self):
         os.environ["FK_ENGINE_DRYRUN_URL"] = self.remote(
-            0.15, {"action": "reject", "hits": [], "policy_version": "p"})
+            0.7, {"action": "reject", "hits": [], "policy_version": "p"})
         result = self.decide("e1")
         self.assertEqual((result["action"], result["degraded"]), ("reject", False))
 
     def test_remote_model_slower_than_feature_deadline_is_used(self):
         self.write("model_registry", [{"name": "m", "version": "1", "status": "champion"}])
         os.environ["FK_ENGINE_MODEL_URL"] = self.remote(
-            0.15, {"score": 0.99, "model_version": "m 1"})
+            0.7, {"score": 0.99, "model_version": "m 1"})
         result = self.decide("e1")
         self.assertEqual((result["action"], result["rules"], result["degraded"]),
                          ("reject", ["R007"], False))
@@ -132,7 +137,7 @@ class RemoteBudgetTests(DecisionPathCase):
 
     def test_external_budget_is_cumulative_and_feature_deadline_still_applies(self):
         with mock.patch.dict(os.environ, {"FK_ENGINE_EXTERNAL_BUDGET_MS": "60"}):
-            with feature_budget() as budget:
+            with feature_budget({**DEFAULT_CONTRACT, "deadline_ms": 50}) as budget:
                 with budget.external_call(10) as timeout:
                     self.assertLessEqual(timeout, 0.06)
                     time.sleep(0.07)
@@ -141,7 +146,7 @@ class RemoteBudgetTests(DecisionPathCase):
                     with budget.external_call(10):
                         pass
         with self.assertRaises(ComputeBudgetExceeded):
-            with feature_budget():
+            with feature_budget({**DEFAULT_CONTRACT, "deadline_ms": 50}):
                 time.sleep(0.07)
 
 
