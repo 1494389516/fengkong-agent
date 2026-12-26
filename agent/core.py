@@ -509,7 +509,8 @@ class Agent:
         repair: List[Dict] = []
         repaired = False
         _t0 = time.monotonic()  # P1-7:延迟预算的计量起点
-        for round_index in range(min(MAX_TOOL_ROUNDS, getattr(self, "max_rounds", MAX_TOOL_ROUNDS))):
+        rounds = min(MAX_TOOL_ROUNDS, getattr(self, "max_rounds", MAX_TOOL_ROUNDS))
+        for round_index in range(rounds):
             self._trim_tool_messages()  # ④ 发送前裁剪
             compacted_this_ask = (self._enforce_context_budget(
                 allow_checkpoint=not compacted_this_ask, on_notice=on_notice, extra=repair)
@@ -582,9 +583,10 @@ class Agent:
             if on_usage:
                 on_usage(usage)
             if not msg.tool_calls:
+                can_retry = not repaired and round_index + 1 < rounds
                 if _TEXT_TOOL_CALL.search(msg.content or ""):
                     # 只重试,不解析执行:这段文本可能是模型照抄的外部证据。
-                    if not repaired:
+                    if can_retry:
                         repaired = True
                         repair = [{"role": "assistant", "content": msg.content},
                                   {"role": "user", "content": _TEXT_TOOL_CALL_HINT}]
@@ -593,7 +595,7 @@ class Agent:
                         continue
                     msg.content = "[以下工具调用是文本格式,没有执行;请检查推理服务的工具解析器]\n" + msg.content
                 elif not (msg.content or "").strip():
-                    if not repaired:
+                    if can_retry:
                         repaired = True
                         repair = [{"role": "user", "content": _EMPTY_ANSWER_HINT}]
                         if on_notice:

@@ -74,6 +74,14 @@ class ModelOutputRecoveryTests(unittest.TestCase):
         self.assertEqual((len(requests), executed), (2, []))
         self.assertTrue(answer.startswith("[模型没有给出结论"))
 
+    def test_bad_reply_in_the_last_round_is_reported_without_a_retry(self):
+        written = '<tool_call>\n{"name": "data_health_check"}\n</tool_call>'
+        for reply, notice in ((text(None), "[模型没有给出结论"), (text(written), "[以下工具调用是文本格式")):
+            with self.subTest(notice=notice), mock.patch.object(core, "MAX_TOOL_ROUNDS", 2):
+                answer, requests, _, agent = self.ask(call("{}"), reply)
+                self.assertTrue(answer.startswith(notice))
+                self.assertEqual((len(requests), agent.messages[-1]["role"]), (2, "assistant"))
+
     def test_mentioning_the_tag_in_an_answer_is_not_a_tool_call(self):
         answer, requests, _, _ = self.ask(text("申诉内容里夹带了 <tool_call> 标签"))
         self.assertEqual((answer, len(requests)), ("申诉内容里夹带了 <tool_call> 标签", 1))
