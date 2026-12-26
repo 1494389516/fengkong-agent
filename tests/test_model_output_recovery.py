@@ -1,0 +1,134 @@
+"""Malformed tool calls from small self-hosted models, driven by a scripted model."""
+import copy
+import json
+import unittest
+from types import SimpleNamespace
+from unittest import mock
+
+from agent import core
+from agent.core import Agent
+
+
+def text(content):
+    return SimpleNamespace(content=content, tool_calls=[])
+
+
+def call(arguments, name="data_health_check"):
+    class Call(SimpleNamespace):
+        def model_dump(self):
+            return {"id": self.id, "type": "function", "function": vars(self.function)}
+    return SimpleNamespace(content=None, tool_calls=[
+        Call(id="c1", function=SimpleNamespace(name=name, arguments=arguments))])
+
+
+class ModelOutputRecoveryTests(unittest.TestCase):
+    def ask(self, *replies, cfg=None):
+        """Returns (answer, requests sent, tools executed, agent)."""
+        requests, executed, replies = [], [], iter(replies)
+
+        def create(**request):
+            requests.append(copy.deepcopy(request))
+            return SimpleNamespace(choices=[SimpleNamespace(message=next(replies))], usage=SimpleNamespace(
+                prompt_tokens=10, completion_tokens=5, total_tokens=15))
+
+        def dispatch(name, args):
+            executed.append((name, args))
+            return {"ok": True}
+
+        client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+        with mock.patch("agent.llm.load_config", return_value={"model": "stub", **(cfg or {})}), \
+                mock.patch("agent.llm.make_client", return_value=client), \
+                mock.patch.object(core.tools, "dispatch", dispatch):
+            agent = Agent()
+            return agent.ask("数据健康吗"), requests, executed, agent
+
+    def test_malformed_arguments_are_reported_instead_of_run_with_defaults(self):
+        for bad in ('{"uid": "u_1', '["u_1"]'):
+            with self.subTest(arguments=bad):
+                answer, requests, executed, _ = self.ask(call(bad), call("{}"), text("正常"))
+                self.assertEqual((answer, executed), ("正常", [("data_health_check", {})]))
+                assistant, result = requests[1]["messages"][-2:]
+                self.assertIn("不是合法的 JSON 对象", json.loads(result["content"])["error"])
+                # Servers that parse arguments while rendering history must accept it.
+                self.assertEqual(assistant["tool_calls"][0]["function"]["arguments"], "{}")
+
+    def test_tool_call_written_as_text_is_retried_once_and_never_executed(self):
+        written = '<tool_call>\n{"name": "data_health_check", "arguments": {}}\n</tool_call>'
+        answer, requests, executed, agent = self.ask(text(written), call("{}"), text("正常"))
+        self.assertEqual((answer, executed), ("正常", [("data_health_check", {})]))
+        self.assertIn("工具没有执行", requests[1]["messages"][-1]["content"])
+        self.assertNotIn("<tool_call>", json.dumps(agent.messages))
+
+        answer, requests, executed, _ = self.ask(text(written), text(written))
+        self.assertEqual((len(requests), executed), (2, []))
+        self.assertTrue(answer.startswith("[以下工具调用是文本格式,没有执行"))
+
+    def test_empty_answer_is_retried_once_then_reported(self):
+        for empty in (None, "", " \n"):
+            with self.subTest(content=empty):
+                answer, requests, executed, agent = self.ask(text(empty), call("{}"), text("正常"))
+                self.assertEqual((answer, executed), ("正常", [("data_health_check", {})]))
+                self.assertIn("没有正文", requests[1]["messages"][-1]["content"])
+                self.assertNotIn("没有正文", json.dumps(agent.messages, ensure_ascii=False))
+        answer, requests, executed, _ = self.ask(text(None), text(""))
+        self.assertEqual((len(requests), executed), (2, []))
+        self.assertTrue(answer.startswith("[模型没有给出结论"))
+
+    def test_bad_reply_in_the_last_round_is_reported_without_a_retry(self):
+        written = '<tool_call>\n{"name": "data_health_check"}\n</tool_call>'
+        for reply, notice in ((text(None), "[模型没有给出结论"), (text(written), "[以下工具调用是文本格式")):
+            with self.subTest(notice=notice), mock.patch.object(core, "MAX_TOOL_ROUNDS", 2):
+                answer, requests, _, agent = self.ask(call("{}"), reply)
+                self.assertTrue(answer.startswith(notice))
+                self.assertEqual((len(requests), agent.messages[-1]["role"]), (2, "assistant"))
+
+    def test_mentioning_the_tag_in_an_answer_is_not_a_tool_call(self):
+        answer, requests, _, _ = self.ask(text("申诉内容里夹带了 <tool_call> 标签"))
+        self.assertEqual((answer, len(requests)), ("申诉内容里夹带了 <tool_call> 标签", 1))
+
+    def test_token_limits_come_from_config(self):
+        _, requests, _, agent = self.ask(text("好"), cfg={
+            "context_token_budget": 9000, "case_token_budget": 30000, "max_response_tokens": 700})
+        self.assertEqual(requests[0]["max_tokens"], 700)
+        self.assertEqual((agent.context_token_budget, agent.case_token_budget), (9000, 30000))
+        default = self.ask(text("好"))[3]
+        self.assertNotEqual(agent._versions["agent_policy_version"], default._versions["agent_policy_version"])
+        with self.assertRaisesRegex(PermissionError, "context token budget"):
+            self.ask(text("好"), cfg={"context_token_budget": 100})
+        for bad in ("9000", True, -1):
+            with self.subTest(value=bad), self.assertRaises(ValueError):
+                self.ask(text("好"), cfg={"context_token_budget": bad})
+
+    def summarize(self, contents):
+        """Compacts the given history with a 3000-token budget; returns (request, estimated tokens)."""
+        agent = self.ask(text("好"), cfg={"context_token_budget": 3000, "max_response_tokens": 200})[3]
+        agent.messages[1:] = [{"role": ("user", "assistant")[i % 2], "content": content}
+                              for i, content in enumerate(contents)] + [{"role": "user", "content": "继续"}]
+        sent = []
+
+        def create(**request):
+            sent.append(request)
+            return SimpleNamespace(choices=[SimpleNamespace(message=text("摘要"))], usage=SimpleNamespace(
+                prompt_tokens=10, completion_tokens=5, total_tokens=15))
+
+        agent.client.chat.completions.create = create
+        self.assertTrue(agent._checkpoint_now())
+        return sent[0], agent._estimate_tokens(sent[0]["messages"])
+
+    def test_history_summary_respects_configured_limits(self):
+        request, tokens = self.summarize(["账" * 500] * 19 + ["最新证据"])
+        self.assertEqual(request["max_tokens"], 200)
+        self.assertLessEqual(tokens, 3000)
+        self.assertGreater(tokens, 2900)
+        self.assertTrue(request["messages"][1]["content"].endswith("最新证据"))
+
+    def test_history_summary_keeps_all_evidence_that_fits(self):
+        request, _ = self.summarize(["首条证据"] + ["a" * 490] * 9)
+        self.assertIn("首条证据", request["messages"][1]["content"])
+
+    def test_retry_messages_count_toward_the_context_limit(self):
+        base = self.ask(text("好"))[3]
+        limit = base._estimate_context_tokens() + 100
+        written = '<tool_call>\n{"name": "data_health_check"}\n' + "账" * 500
+        with self.assertRaisesRegex(PermissionError, "context token budget"):
+            self.ask(text(written), text("好"), cfg={"context_token_budget": limit})

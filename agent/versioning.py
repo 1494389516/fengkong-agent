@@ -35,8 +35,8 @@ def toolset_hash() -> str:
     return _h16(blob)
 
 
-def agent_policy_version() -> str:
-    """system + 上下文工程参数 的内容哈希(agent 策略版本)。"""
+def agent_policy_version(limits: dict = None) -> str:
+    """system + 上下文工程参数 的内容哈希(agent 策略版本)。limits:实例实际生效的 token 上限。"""
     from . import core as _core
     md = (ROOT / "agent" / "prompts" / "system.md").read_text(encoding="utf-8")
     params = json.dumps({
@@ -46,14 +46,15 @@ def agent_policy_version() -> str:
         "CASE_TOKEN_BUDGET": _core.CASE_TOKEN_BUDGET,
         "MAX_RESPONSE_TOKENS": _core.MAX_RESPONSE_TOKENS,
         "MAX_TOOL_ROUNDS": _core.MAX_TOOL_ROUNDS,
+        **(limits or {}),
     }, sort_keys=True)
     return _h16(md + "|" + params)
 
 
-def snapshot() -> dict:
+def snapshot(limits: dict = None) -> dict:
     """一次运行使用的完整版本指纹(随运行日志落盘)。"""
     return {
         "prompt_version": system_hash(),
         "toolset_hash": toolset_hash(),
-        "agent_policy_version": agent_policy_version(),
+        "agent_policy_version": agent_policy_version(limits),
     }

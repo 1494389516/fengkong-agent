@@ -218,7 +218,7 @@ DEPLOY.md              部署与生产接入说明
 
 测试脚本、黄金案例、恢复探针及对应测试 CI 已于 2026-10-09 移除，CI 仅保留 Python 语法编译检查。历史文档中的测试命令与结果对应当时提交，不代表当前分支仍提供这些入口；原文件可从 Git 历史恢复。运行时的鉴权、预算、审批和模型发布校验继续生效。
 
-Agent 的 token 预算按 `reset()` 划分案例：默认每案例累计 60,000 token，单次模型输出最多 2,048 token；消息历史另有 24,000 token 的估算上限。每次请求前会按输入估算值预留额度，返回后按模型报告的实际用量计费；模型未报告用量时，按估算输入加预留输出扣费。输入估算不能保证与供应商分词完全一致，因此单次响应实际超额时会记录违规并拒绝该响应，但已经发生的 API 消耗无法撤销。运行日志记录案例 ID，可关联多轮对话和摘要请求。
+Agent 的 token 预算可在 `config.yaml` 调整，按 `reset()` 划分案例：默认每案例累计 60,000 token，单次模型输出最多 2,048 token；消息历史另有 24,000 token 的估算上限。每次请求前会按输入估算值预留额度，返回后按模型报告的实际用量计费；模型未报告用量时，按估算输入加预留输出扣费。输入估算不能保证与供应商分词完全一致，因此单次响应实际超额时会记录违规并拒绝该响应，但已经发生的 API 消耗无法撤销。运行日志记录案例 ID，可关联多轮对话和摘要请求。
 
 ## 环境变量
 
@@ -251,6 +251,43 @@ Agent 的 token 预算按 `reset()` 划分案例：默认每案例累计 60,000 
 ```bash
 FK_PRIVACY=0 python3 main.py
 ```
+
+## 接入自建模型（千问 32B / vLLM）
+
+自建模型只用于 Agent Plane 的调查和解释，不参与在线判定。推理服务需要提供 OpenAI 兼容接口，并返回标准的 `tool_calls`。
+
+```bash
+vllm serve /path/to/model --served-model-name my-risk-model \
+  --max-model-len 40960 \
+  --enable-auto-tool-choice --tool-call-parser qwen4 --reasoning-parser qwen4
+```
+
+上面是 Qwen4-35B-A3B 的参数，需要 vLLM 0.36.0 以上，或用 `vllm/vllm-openai:qwen4` 镜像；KV 缓存和加速参数按显卡参考 [vLLM 部署说明](https://recipes.vllm.ai/Qwen/Qwen4-35B-A3B)。其他基座替换最后一行的解析器：
+
+| 基座 | 解析器参数 |
+|---|---|
+| Qwen4 | `--tool-call-parser qwen4 --reasoning-parser qwen4` |
+| Qwen2.5 | `--tool-call-parser hermes` |
+| Qwen3 | `--tool-call-parser hermes --reasoning-parser qwen3`；关闭思考再加 `--default-chat-template-kwargs '{"enable_thinking": false}'` |
+| QwQ-32B | `--tool-call-parser hermes --reasoning-parser deepseek_r1` |
+
+Qwen4 默认以 `high` 强度思考，思考内容也占用 `max_response_tokens`；上限太小时，模型可能还没给出结论就被截断。遇到空回答，Agent 会重试一次，仍为空就提示没有结论，此时应调大上限。
+
+以上解析器对应官方对话模板；改过模板或工具调用格式的模型，要换成匹配的解析器或自行注册。
+
+`config.yaml`：
+
+```yaml
+model: my-risk-model
+base_url: http://10.0.0.5:8000/v1   # 关闭脱敏时必须是 localhost 或内网 IP，内网域名会按公网处理
+context_token_budget: 24000
+case_token_budget: 60000
+max_response_tokens: 2048           # 开启思考时建议调大
+```
+
+上下文窗口要能装下 `context_token_budget` + 工具定义 + `max_response_tokens`。窗口较小时，调低前者，并设 `FK_TOOL_PACK=investigate`。`DEEPSEEK_API_KEY` 不能为空；服务端没有设 key 时可填任意值。
+
+模型输出格式出错时，工具不会执行：参数不是 JSON 对象会返回错误让模型重试；工具调用写成 `<tool_call>` 文本会重试一次，仍然出错就在回答开头注明，此时应检查解析器。
 
 ## Agent 评测
 

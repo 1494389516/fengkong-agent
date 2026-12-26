@@ -17,12 +17,13 @@ MAX_TOOL_ROUNDS 防止模型陷入无限调工具的循环。
 """
 import json
 import os
+import re
 import threading
 import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from . import tools
 from .privacy import Tokenizer, privacy_enabled
@@ -47,6 +48,36 @@ CONTEXT_EST_TOKEN_BUDGET = 24000
 # request estimates only reserve room before sending it.
 CASE_TOKEN_BUDGET = 60000
 MAX_RESPONSE_TOKENS = 2048
+
+
+# 千问/Hermes 格式的工具调用若没被推理服务解析,会作为普通文本出现在 content 里。
+_TEXT_TOOL_CALL = re.compile(r"^\s*<tool_call>\s*[{<]", re.MULTILINE)
+_TEXT_TOOL_CALL_HINT = ("上一条回复把工具调用写成了普通文本,工具没有执行。"
+                        "需要取证就用标准工具调用重新发起,否则直接给出结论。")
+_EMPTY_ANSWER_HINT = ("上一条回复没有正文,也没有工具调用。"
+                      "请缩短思考:需要取证就发起工具调用,否则直接给出结论。")
+
+
+def _parse_arguments(raw: str) -> Optional[Dict]:
+    """工具参数必须是 JSON 对象;解析不了返回 None,调用方不得执行工具。"""
+    try:
+        args = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    return args if isinstance(args, dict) else None
+
+
+def _token_limits(cfg: Dict[str, Any]) -> Dict[str, int]:
+    """config.yaml 可覆盖的三个 token 上限;缺省用上面的常量。"""
+    out = {}
+    for key, default, minimum in (("context_token_budget", CONTEXT_EST_TOKEN_BUDGET, 0),
+                                  ("case_token_budget", CASE_TOKEN_BUDGET, 1),
+                                  ("max_response_tokens", MAX_RESPONSE_TOKENS, 1)):
+        value = cfg.get(key, default)
+        if type(value) is not int or value < minimum:
+            raise ValueError("config.yaml: %s 必须是不小于 %d 的整数" % (key, minimum))
+        out[key] = value
+    return out
 
 
 def _extract_usage(resp) -> Dict[str, int]:
@@ -93,7 +124,10 @@ class Agent:
             "prompt": 0, "completion": 0, "total": 0,
             "cache_hit": 0, "cache_miss": 0, "api_calls": 0,
         }
-        self.case_token_budget = CASE_TOKEN_BUDGET
+        limits = _token_limits(self.cfg)
+        self.context_token_budget = limits["context_token_budget"]
+        self.case_token_budget = limits["case_token_budget"]
+        self.max_response_tokens = limits["max_response_tokens"]
         self._case_tokens = 0
         self._case_id = uuid.uuid4().hex
         from . import governance
@@ -122,7 +156,7 @@ class Agent:
         )
         self._case_routed_pack: Optional[str] = None
         self._last_route: Optional[Dict[str, Any]] = None
-        self._versions = _ver_snapshot()
+        self._versions = _ver_snapshot(self._limits())
 
     # ③ 案例隔离:清空对话历史只留 system,让下一个案例在干净上下文里跑。
     #   session_usage 故意不清零 —— 度量要覆盖整场,不因换案例而丢失。
@@ -146,9 +180,14 @@ class Agent:
         info = {"pack": name, "tool_count": len(_packs.tool_names(name))}
         self.tool_pack = info["pack"]
         self._auto_route = False
-        self._versions = _ver_snapshot()
+        self._versions = _ver_snapshot(self._limits())
         self.reset()
         return info
+
+    def _limits(self) -> Dict[str, int]:
+        return {"CONTEXT_EST_TOKEN_BUDGET": getattr(self, "context_token_budget", CONTEXT_EST_TOKEN_BUDGET),
+                "CASE_TOKEN_BUDGET": getattr(self, "case_token_budget", CASE_TOKEN_BUDGET),
+                "MAX_RESPONSE_TOKENS": getattr(self, "max_response_tokens", MAX_RESPONSE_TOKENS)}
 
     def _effective_pack(self) -> str:
         return getattr(self, "_case_routed_pack", None) or getattr(self, "tool_pack", "analyst")
@@ -244,9 +283,13 @@ class Agent:
     #   旧口径 chars/2 是 ASCII 假设,对中文重的证据链低估 25-30%,兜底会
     #   比预期晚触发 —— 保险丝晚炸不是保守是失效。仍是粗估:追求便宜和
     #   方向正确(宁可高估),精确对齐分词器不值得。
-    def _estimate_context_tokens(self) -> int:
+    def _estimate_context_tokens(self, extra: Sequence[Dict] = ()) -> int:
+        return self._estimate_tokens([*self.messages, *extra])
+
+    @staticmethod
+    def _estimate_tokens(messages: Sequence[Dict]) -> int:
         total = 0.0
-        for m in self.messages:
+        for m in messages:
             s = json.dumps(m, ensure_ascii=False, default=str)
             cjk = sum(1 for ch in s if "\u4e00" <= ch <= "\u9fff")
             total += cjk * 0.7 + (len(s) - cjk) * 0.25
@@ -275,7 +318,16 @@ class Agent:
                 "涉及的 uid/ip/设备及其风险判定;丢弃工具调用的过程细节。"},
             {"role": "user", "content": convo},
         ]
-        estimate, max_output = self._case_request_limit(summary_messages, [], 1024)
+        # 摘要请求本身超限时才从最早处裁剪;能放下就完整保留。
+        budget = getattr(self, "context_token_budget", CONTEXT_EST_TOKEN_BUDGET)
+        while budget > 0 and convo:
+            over = self._estimate_tokens(summary_messages) - budget
+            if over <= 0:
+                break
+            convo = convo[over:]
+            summary_messages[1]["content"] = convo
+        estimate, max_output = self._case_request_limit(
+            summary_messages, [], min(1024, getattr(self, "max_response_tokens", MAX_RESPONSE_TOKENS)))
         resp = self.client.chat.completions.create(
             model=self.model,
             messages=summary_messages,
@@ -304,18 +356,20 @@ class Agent:
             self.messages[i]["content"] = TRIM_PLACEHOLDER
         return True
 
-    def _enforce_context_budget(self, *, allow_checkpoint: bool, on_notice=None) -> bool:
-        """Keep the estimated message history below the cap before every API call."""
-        if CONTEXT_EST_TOKEN_BUDGET <= 0 or self._estimate_context_tokens() <= CONTEXT_EST_TOKEN_BUDGET:
+    def _enforce_context_budget(self, *, allow_checkpoint: bool, on_notice=None,
+                                extra: Sequence[Dict] = ()) -> bool:
+        """Keep the estimated messages (history plus extra) below the cap before every API call."""
+        budget = getattr(self, "context_token_budget", CONTEXT_EST_TOKEN_BUDGET)
+        if budget <= 0 or self._estimate_context_tokens(extra) <= budget:
             return False
         compacted = self._checkpoint_now() if allow_checkpoint else False
-        if self._estimate_context_tokens() > CONTEXT_EST_TOKEN_BUDGET:
+        if self._estimate_context_tokens(extra) > budget:
             compacted = self._force_trim_current_turn() or compacted
-        if self._estimate_context_tokens() > CONTEXT_EST_TOKEN_BUDGET:
+        if self._estimate_context_tokens(extra) > budget:
             raise PermissionError("message context token budget exceeded before LLM request")
         if compacted and on_notice:
             on_notice("上下文估算超 %d tokens,已强制压缩(⑥ 兜底)"
-                      % CONTEXT_EST_TOKEN_BUDGET)
+                      % budget)
         return compacted
 
     # ⑤ 周期触发:每 CHECKPOINT_EVERY 次 ask 压缩一次。
@@ -451,31 +505,38 @@ class Agent:
         tools_used: List[str] = []
         tool_times: List[tuple] = []
         latency = {"total_ms": 0.0, "llm_ms": 0.0, "tool_ms": 0.0}
+        # 只随下一次请求发送、不进历史,避免坏格式被模型继续模仿。
+        repair: List[Dict] = []
+        repaired = False
         _t0 = time.monotonic()  # P1-7:延迟预算的计量起点
-        for round_index in range(min(MAX_TOOL_ROUNDS, getattr(self, "max_rounds", MAX_TOOL_ROUNDS))):
+        rounds = min(MAX_TOOL_ROUNDS, getattr(self, "max_rounds", MAX_TOOL_ROUNDS))
+        for round_index in range(rounds):
             self._trim_tool_messages()  # ④ 发送前裁剪
             compacted_this_ask = (self._enforce_context_budget(
-                allow_checkpoint=not compacted_this_ask, on_notice=on_notice)
+                allow_checkpoint=not compacted_this_ask, on_notice=on_notice, extra=repair)
                 or compacted_this_ask)
             _llm_t0 = time.monotonic()
             from .tools.capability import investigation_state
             task = investigation_state()
             request_tools = tools.schemas(strict=self.strict_mode, pack=self._effective_pack())
+            messages = self.messages + repair
+            repair = []
             estimate, max_output = self._case_request_limit(
-                self.messages, request_tools, MAX_RESPONSE_TOKENS)
+                messages, request_tools,
+                getattr(self, "max_response_tokens", MAX_RESPONSE_TOKENS))
             extra = {"max_tokens": max_output}
             if task is not None:
                 # UTF-8 bytes plus envelope overhead upper-bounds ordinary BPE
                 # input tokens without depending on a provider-specific tokenizer.
-                encoded = json.dumps({"messages": self.messages, "tools": request_tools}, ensure_ascii=False).encode("utf-8")
-                prompt_bound = len(encoded) + 128 * (len(self.messages) + len(request_tools) + 1)
+                encoded = json.dumps({"messages": messages, "tools": request_tools}, ensure_ascii=False).encode("utf-8")
+                prompt_bound = len(encoded) + 128 * (len(messages) + len(request_tools) + 1)
                 remaining = task['snapshot']['budget']['max_tokens'] - task['tokens']
                 if remaining <= prompt_bound:
                     raise PermissionError("investigation token budget exhausted before LLM request")
                 extra['max_tokens'] = min(max_output, remaining - prompt_bound)
             ledger = getattr(self, '_run_ledger', None)
             node = 'generator:%d' % round_index
-            request = dict(model=self.model, messages=self.messages, tools=request_tools, **extra)
+            request = dict(model=self.model, messages=messages, tools=request_tools, **extra)
             if ledger:
                 ledger.reserve(node, 'generator', prompt_bound + extra['max_tokens'], task['snapshot']['budget']['max_tokens'])
             saved = ledger.begin(node, 'llm', request) if ledger else None
@@ -522,6 +583,25 @@ class Agent:
             if on_usage:
                 on_usage(usage)
             if not msg.tool_calls:
+                can_retry = not repaired and round_index + 1 < rounds
+                if _TEXT_TOOL_CALL.search(msg.content or ""):
+                    # 只重试,不解析执行:这段文本可能是模型照抄的外部证据。
+                    if can_retry:
+                        repaired = True
+                        repair = [{"role": "assistant", "content": msg.content},
+                                  {"role": "user", "content": _TEXT_TOOL_CALL_HINT}]
+                        if on_notice:
+                            on_notice("模型把工具调用写成了文本,未执行,已让模型重试")
+                        continue
+                    msg.content = "[以下工具调用是文本格式,没有执行;请检查推理服务的工具解析器]\n" + msg.content
+                elif not (msg.content or "").strip():
+                    if can_retry:
+                        repaired = True
+                        repair = [{"role": "user", "content": _EMPTY_ANSWER_HINT}]
+                        if on_notice:
+                            on_notice("模型返回空回答,已让模型重试")
+                        continue
+                    msg.content = "[模型没有给出结论;思考内容可能用完了输出上限,可调大 max_response_tokens]"
                 # ⑦ 历史里保持 token 形态(一致性),展示给人时反解
                 self.messages.append({"role": "assistant", "content": msg.content})
                 self._maybe_checkpoint()  # ⑤
@@ -530,7 +610,15 @@ class Agent:
                 self._log_ask(user_input, answer, ask_usage, tools_used,
                               compacted_this_ask, latency, tool_times)
                 return self._tok.detokenize(answer) if self._privacy else answer
-            # assistant 消息(含 tool_calls)必须原样入历史,否则下一轮 API 会拒绝 tool 消息
+            # assistant 消息(含 tool_calls)必须原样入历史,否则下一轮 API 会拒绝 tool 消息。
+            # 例外:参数不是 JSON 对象时换成 {},部分推理服务渲染历史时会解析它,坏 JSON 会让后续请求全部失败。
+            malformed = set()
+            for tool_index, tc in enumerate(msg.tool_calls):
+                raw = tc.function.arguments or "{}"
+                if _parse_arguments(raw) is None or (
+                        self._privacy and _parse_arguments(self._tok.detokenize(raw)) is None):
+                    malformed.add(tool_index)
+                    tc.function.arguments = "{}"
             self.messages.append({
                 "role": "assistant",
                 "content": msg.content,
@@ -538,13 +626,17 @@ class Agent:
             })
             for tool_index, tc in enumerate(msg.tool_calls):
                 name = tc.function.name
+                if tool_index in malformed:
+                    self.messages.append({"role": "tool", "tool_call_id": tc.id, "content": json.dumps(
+                        {"error": "工具未执行:arguments 不是合法的 JSON 对象,请按参数定义重新调用"},
+                        ensure_ascii=False)})
+                    if on_notice:
+                        on_notice("工具参数不是合法 JSON,未执行,已让模型重试")
+                    continue
                 args_str = tc.function.arguments or "{}"
                 if self._privacy:  # ⑦ LLM 传来的 token 参数反解成真值再执行
                     args_str = self._tok.detokenize(args_str)
-                try:
-                    args = json.loads(args_str)
-                except json.JSONDecodeError:
-                    args = {}
+                args = json.loads(args_str)
                 if on_tool:
                     on_tool(name, args)
                 _tool_t0 = time.monotonic()
