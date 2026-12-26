@@ -341,7 +341,7 @@ Decision 接口。Decision 只读取有 freshness TTL 的 feature projection；w
 ### 设备和图风险影子规则（只审计）
 
 租户鉴权的判定请求在内部判定记录及其 outbox、JSONL 导出中增加 `device_graph_shadow`
-（`version: 1`）。它不进入正式 `hits`、规则评分、引擎请求、账号历史或 HTTP 响应。
+（`version: 1`）。它不进入正式 `hits`、规则评分、引擎请求、账号历史、案件复核快照或判定 HTTP 响应。
 同一请求重放沿用原记录，不追补旧判定。使用签名包的部署需按新代码重新准入、发布。
 
 - `SDK_EMULATOR_BEHAVIOR`：与硬件字段一样，取绑定到当前账号和安装实例、最近入库的一份报告。

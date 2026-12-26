@@ -110,6 +110,8 @@ def consume_decision_outbox(limit=100):
             if ctx and (record.get('tenant_id'),record.get('app_id'))!=(ctx.tenant,ctx.app):
                 raise PermissionError('outbox record outside projector domain')
             if record.get('action') in ('review','reject','deny') or record.get('degraded'):
+                # Review verdicts evaluate the shadow rules; keep reviewers blind to their hits.
+                record.pop('device_graph_shadow', None)
                 event=record['event']; entity=event.get('uid') or event.get('device_id')
                 bucket=int(record['evaluated_at']//86400)
                 key=(record['tenant_id'],record['app_id'],entity,bucket)

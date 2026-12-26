@@ -2,12 +2,13 @@ import json
 import os
 import time
 import unittest
+from contextlib import closing
 from unittest import mock
 
 import serve
-from agent import collector, device_graph_shadow, graph_risk
+from agent import collector, device_graph_shadow, graph_risk, investigations
 from agent.sdk_signal_evidence import project_sdk_signals
-from agent.tenancy import AuthContext
+from agent.tenancy import AuthContext, data_context
 from tests.test_decision_path_reliability import DecisionPathCase
 
 
@@ -136,3 +137,17 @@ class ShadowDecisionTests(DecisionPathCase):
         with mock.patch.object(device_graph_shadow, "_device", side_effect=ValueError):
             self.assertEqual(self.post()["action"], "reject")
         self.assertEqual(self.record()["device_graph_shadow"]["device_status"], "error")
+
+    def test_shadow_hits_are_hidden_from_case_review(self):
+        self.write("device_intel", {"dev": {"is_emulator": True}})
+        self.assertEqual(self.post()["action"], "reject")
+        with data_context(self.ctx):
+            self.assertEqual(investigations.consume_decision_outbox(), 1)
+            with closing(investigations._db(readonly=True)) as db:
+                snapshot = json.loads(db.execute("SELECT snapshot FROM investigation_tasks").fetchone()[0])
+                revision = json.loads(db.execute("SELECT body FROM case_revisions").fetchone()[0])
+        self.assertEqual(snapshot, revision)
+        decision = self.record()
+        self.assertEqual(decision.pop("device_graph_shadow")["hits"], ["SDK_EMULATOR_BEHAVIOR"])
+        self.assertNotIn("device_graph_shadow", snapshot["decision"])
+        self.assertEqual(snapshot["decision"], decision)
