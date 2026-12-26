@@ -74,6 +74,7 @@ def connect(*, _migration=False):
                   ON events(tenant, app, json_extract(body, '$.uid'), occurred_at, event_id);
                 CREATE TABLE IF NOT EXISTS outbox (
                     decision_id TEXT PRIMARY KEY, body TEXT NOT NULL, exported INTEGER DEFAULT 0);
+                CREATE INDEX IF NOT EXISTS outbox_pending ON outbox(exported) WHERE exported=0;
             ''')
         new_inode = path.stat().st_ino if path.exists() else None
         if new_inode is not None:
@@ -250,7 +251,8 @@ def export_outbox(log_path):
     """Idempotent local JSONL projection, retried after failures and replays."""
     db = connect()
     try:
-        rows = db.execute("SELECT decision_id,body FROM outbox WHERE exported=0").fetchall()
+        rows = db.execute("SELECT decision_id,body FROM outbox WHERE exported=0 ORDER BY " +
+                          order_column(db)).fetchall()
         if not rows:
             return
         log_items = []

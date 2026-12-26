@@ -66,3 +66,5 @@ CREATE INDEX IF NOT EXISTS integration_events_claim
 
 CREATE INDEX IF NOT EXISTS integration_events_pending
                       ON integration_events(published,created_at,event_id);
+
+CREATE INDEX IF NOT EXISTS outbox_pending ON outbox(insertion_order) WHERE exported=0;

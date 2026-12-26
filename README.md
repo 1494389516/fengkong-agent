@@ -26,7 +26,16 @@
 安装依赖：
 
 ```bash
-pip install -r requirements.txt
+pip install -r requirements.lock
+```
+
+`requirements.lock` 锁定 Python 3.11 及以上的完整依赖版本和哈希，Docker 镜像和 CI 都用它安装。
+Python 3.10 请改用 `requirements.txt`。修改 `requirements.txt` 后重新生成锁文件，
+`--exclude-newer` 填两周前的日期，避开刚发布的版本：
+
+```bash
+uv pip compile requirements.txt --universal --python-version 3.11 \
+  --generate-hashes --exclude-newer 2026-12-12 --upgrade -o requirements.lock
 ```
 
 启动交互式 CLI：
