@@ -259,15 +259,19 @@ FK_PRIVACY=0 python3 main.py
 ```bash
 vllm serve /path/to/model --served-model-name my-risk-model \
   --max-model-len 40960 \
-  --enable-auto-tool-choice --tool-call-parser hermes \
-  --tool-strict-level parameter   # 约束参数格式；旧版 vLLM 没有此参数，去掉即可
+  --enable-auto-tool-choice --tool-call-parser qwen4 --reasoning-parser qwen4
 ```
 
-| 基座 | 追加参数 |
+上面是 Qwen4-35B-A3B 的参数，需要 vLLM 0.36.0 以上，或用 `vllm/vllm-openai:qwen4` 镜像；KV 缓存和加速参数按显卡参考 [vLLM 部署说明](https://recipes.vllm.ai/Qwen/Qwen4-35B-A3B)。其他基座替换最后一行的解析器：
+
+| 基座 | 解析器参数 |
 |---|---|
-| Qwen2.5 | 无 |
-| Qwen3 | `--reasoning-parser qwen3`；关闭思考再加 `--default-chat-template-kwargs '{"enable_thinking": false}'` |
-| QwQ-32B | `--reasoning-parser deepseek_r1` |
+| Qwen4 | `--tool-call-parser qwen4 --reasoning-parser qwen4` |
+| Qwen2.5 | `--tool-call-parser hermes` |
+| Qwen3 | `--tool-call-parser hermes --reasoning-parser qwen3`；关闭思考再加 `--default-chat-template-kwargs '{"enable_thinking": false}'` |
+| QwQ-32B | `--tool-call-parser hermes --reasoning-parser deepseek_r1` |
+
+Qwen4 默认以 `high` 强度思考，思考内容也占用 `max_response_tokens`；上限太小时，模型可能还没给出结论就被截断，返回空回答。
 
 以上解析器对应官方对话模板；改过模板或工具调用格式的模型，要换成匹配的解析器或自行注册。
 
