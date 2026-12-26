@@ -481,10 +481,11 @@ class Handler(BaseHTTPRequestHandler):
                     error = _validate_event(event, now=received_at, source_kind=ctx.source_kind)
                     if error:
                         raise ValueError(error)
-                    from agent.collector import enrich_business_event
+                    from agent.collector import prepare_business_decision
                     result = _decide(event, operator=ctx.principal, received_at=received_at,
                                      scope=(ctx.tenant, ctx.app), source_kind=ctx.source_kind,
-                                     prepare=lambda value, db: enrich_business_event(value, ctx, connection=db))
+                                     prepare=lambda value, db: prepare_business_decision(
+                                         value, ctx, db, received_at))
                     # Decision and outbox have committed atomically. Projection
                     # is owned by the separate case worker, never this request.
                     result["investigation_projection_status"] = "pending"

@@ -12,6 +12,7 @@ import threading
 import time
 import uuid
 from contextlib import contextmanager
+from dataclasses import dataclass
 
 from .datasource import data_dir, account_evidence_reader
 from .idemp_store import IdempotencyConflict
@@ -22,6 +23,12 @@ _INITIALIZED_DBS: set = set()
 _PROJECTION_LOCK = threading.Lock()
 # path_str -> (stat_sig, set_of_decision_ids)
 _PROJECTION_CACHE: dict = {}
+
+
+@dataclass(frozen=True)
+class PreparedDecision:
+    event: dict
+    device_graph_shadow: dict
 
 
 def _stat_sig(path):
@@ -137,7 +144,9 @@ def decide(event, operator, compute, *, scope, source_kind, received_at, prepare
             db.rollback()
             return json.loads(row[1]), True
         received_at = time.time() if received_at is None else received_at
-        evaluation = dict(prepare(dict(event), db) if prepare is not None else event)
+        prepared = prepare(dict(event), db) if prepare is not None else event
+        # Keep audit-only signals out of rules, remote requests and future account history.
+        evaluation = dict(prepared.event if isinstance(prepared, PreparedDecision) else prepared)
         evaluation.update(tenant_id=tenant, app_id=app, received_at=received_at, recorded_at=received_at,
                           occurred_at=event["ts"], source_kind=source_kind)
         if source_kind == "legacy_client":
@@ -172,6 +181,8 @@ def decide(event, operator, compute, *, scope, source_kind, received_at, prepare
         record.update(decision_id=str(uuid.uuid4()), tenant_id=tenant, app_id=app,
                       business_event_id=event["event_id"], feature_snapshot_id=snapshot_id,
                       event=evaluation, approver=operator, evaluated_at=time.time())
+        if isinstance(prepared, PreparedDecision):
+            record["device_graph_shadow"] = prepared.device_graph_shadow
         blob = json.dumps(record, ensure_ascii=False, allow_nan=False)
         db.execute("INSERT INTO decisions VALUES (?,?,?,?,?,?)", (*key, fingerprint, record["decision_id"], blob))
         _fault("after_decision")
