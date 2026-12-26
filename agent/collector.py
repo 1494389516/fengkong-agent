@@ -212,6 +212,17 @@ def get_observation(evidence_id, context):
 
 
 def enrich_business_event(event, context, connection=None):
+    return _bound_event(event, context, connection)[0]
+
+
+def prepare_business_decision(event, context, connection, received_at):
+    from .device_graph_shadow import evaluate
+    from .tools.online_store import PreparedDecision
+    enriched, latest, graph = _bound_event(event, context, connection)
+    return PreparedDecision(enriched, evaluate(latest, graph, received_at))
+
+
+def _bound_event(event, context, connection):
     context.require('decisions.write')
     refs=event.get('report_ids',[])
     if not isinstance(refs,list) or len(refs)>32 or any(not isinstance(r,str) or not r for r in refs):
@@ -257,9 +268,10 @@ def enrich_business_event(event, context, connection=None):
             result['server_graph_status'] = 'pending_or_stale'
         result['evidence_refs']=[o['evidence_id'] for o in observations]
     else:
+        latest = graph = None
         result['identity_trust']='asserted'
         result['evidence_refs']=[]
-    return result
+    return result, latest, graph
 
 
 def issue_challenge(context, purpose='assertion', *, now=None):
