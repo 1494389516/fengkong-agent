@@ -9,11 +9,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.11"  # Same as deploy/Dockerfile, so CI tests the locked versions that ship.
       - name: Compile runtime and operational sources
         run: python -m compileall -q agent scripts tests main.py serve.py
       - name: Install runtime dependencies
-        run: python -m pip install -r requirements.txt
+        run: python -m pip install --require-hashes -r requirements.lock
       - name: Run minimal regression tests
         run: python -m unittest discover -s tests -v
       - name: Check agent tool routing against golden cases
