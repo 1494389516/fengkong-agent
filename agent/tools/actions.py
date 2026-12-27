@@ -393,11 +393,36 @@ def recover_approval_transaction() -> bool:
         return _recover_approval_transaction_locked()
 
 
-def decide(action_id: int, approve: bool, operator: Optional[str] = None) -> Optional[Dict]:
+def list_record(action: Dict) -> Dict:
+    """名单申请 -> 名单记录。有效期从批准时刻起算。"""
+    rec = {
+        "dimension": action["dimension"],
+        "value": action["value"],
+        "list": action["list"],
+        "reason": action["reason"],
+        "added_at": _now_iso()[:10],
+        "source": "agent_proposed+human_approved",
+    }
+    if action["list"] == "white":
+        if not (action.get("scope") and action.get("owner") and action.get("reason")
+                and 1 <= action.get("expires_days", 0) <= 30):
+            raise ValueError("white requires scope/owner/reason/expiry")
+        rec.update(scope=action["scope"], owner=action["owner"])
+    if action.get("expires_days"):
+        exp = datetime.now(timezone.utc).timestamp() + action["expires_days"] * 86400
+        rec["expires_at"] = datetime.fromtimestamp(
+            exp, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ" if action["list"] == "white" else "%Y-%m-%d")
+    return rec
+
+
+def decide(action_id: int, approve: bool, operator: Optional[str] = None,
+           on_release=None) -> Optional[Dict]:
     """审批一条申请:按 kind 分派落盘(名单库 / 策略版本表),统一记审计。
     返回该申请,查无返回 None。
     审计身份:operator 参数 > FK_OPERATOR 环境变量 > 当前 OS 账号。
-    不再用无法追溯主体的通用 "cli"；生产仍应由 SSO 注入 FK_OPERATOR。"""
+    不再用无法追溯主体的通用 "cli"；生产仍应由 SSO 注入 FK_OPERATOR。
+    on_release(action, approver):批准时只生成发布请求,不改本地名单/阈值;
+    返回值进审计。生效仍由独立的发布控制器决定。"""
     decided_by = (operator or os.environ.get("FK_OPERATOR")
                   or "os:%s" % getpass.getuser())
     path = pending_actions_path()
@@ -414,8 +439,10 @@ def decide(action_id: int, approve: bool, operator: Optional[str] = None) -> Opt
         if approve:
             if (kind == "threshold_change" or "proposal_digest" in action) and action.get("proposal_digest") != _proposal_digest(action):
                 raise ValueError("proposal digest mismatch; resubmit proposal")
-            if os.environ.get("FK_ENV", "").lower() in ("prod", "production"):
+            if on_release is None and os.environ.get("FK_ENV", "").lower() in ("prod", "production"):
                 raise ValueError("production activation requires external release controller")
+            if on_release is not None and "proposal_digest" not in action:
+                raise ValueError("proposal digest required; resubmit proposal")
             if kind == "threshold_change":
                 bind = action.get("shadow") or {}
                 if bind.get("artifact_id") or bind.get("sha256"):
@@ -430,7 +457,10 @@ def decide(action_id: int, approve: bool, operator: Optional[str] = None) -> Opt
                         raise ValueError("影子证据已过期(%s),请重新提案" % exp)
                 if any(k in policy.OVERRIDABLE for k in action["values"]) and not bind.get("artifact_id"):
                     raise ValueError("shadow artifact required")
-                applied_version = policy.apply_change(action, decided_by)["version"]
+                if on_release is None:
+                    applied_version = policy.apply_change(action, decided_by)["version"]
+            elif on_release is not None:
+                pass
             elif kind == "appeal_resolve":
                 from .feedback import apply_appeal_decision  # 惰性:防导入环
                 applied_detail = apply_appeal_decision(action)
@@ -454,25 +484,10 @@ def decide(action_id: int, approve: bool, operator: Optional[str] = None) -> Opt
                 _write_blacklist(records)
             else:
                 records = list(load_blacklist())
-                rec = {
-                    "dimension": action["dimension"],
-                    "value": action["value"],
-                    "list": action["list"],
-                    "reason": action["reason"],
-                    "added_at": _now_iso()[:10],
-                    "source": "agent_proposed+human_approved",
-                }
-                if action["list"] == "white":
-                    if not (action.get("scope") and action.get("owner") and action.get("reason")
-                            and 1 <= action.get("expires_days", 0) <= 30):
-                        raise ValueError("white requires scope/owner/reason/expiry")
-                    rec.update(scope=action["scope"], owner=action["owner"])
-                if action.get("expires_days"):
-                    exp = datetime.now(timezone.utc).timestamp() + action["expires_days"] * 86400
-                    rec["expires_at"] = datetime.fromtimestamp(
-                        exp, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ" if action["list"] == "white" else "%Y-%m-%d")
-                records.append(rec)
+                records.append(list_record(action))
                 _write_blacklist(records)
+        if approve and on_release is not None:
+            applied_detail = on_release(action, decided_by)
         leftover = [a for a in pending if a["action_id"] != action_id]
         pending[:] = leftover
         return {
