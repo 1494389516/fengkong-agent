@@ -237,6 +237,8 @@ PUBLIC_VOCABULARY = {
     "overall": frozenset(("BLOCKED", "DEGRADED", "READY", "ok", "warn", "fail")),
     "state": frozenset(("open", "closed", "half_open")),
     "mode": frozenset(("local_rules", "remote_engine")),
+    "approved_by": frozenset(("cli", "bootstrap")),  # system defaults; a person's name stays tokenized
+    "approved_by": frozenset(("cli", "bootstrap")),  # system defaults; a person's name stays tokenized
     "engine_source": frozenset(("local_rules", "remote_engine")),
     "decision_combine": frozenset(("worst", "sequential", "vote", "weight")),
     "kind": frozenset(("mismatch", "appeal", "blacklist_add", "blacklist_remove",
@@ -265,6 +267,48 @@ _RULE_FIELDS = frozenset(("rule", "rule_id", "rules", "rules_a", "rules_b", "loc
     "prod_rules", "rules_involved", "rules_at_resolution"))
 _RULE_ID = re.compile(r"R\d{3}")
 _RULE_REASON = re.compile(r"(R\d{3}: )(.+)", re.S)
+_RULE_TEXT = re.compile(
+    r"领券最短间隔 \d+s,累计 \d+ 次,涉及 \d+ 个 IP"
+    r"|订单金额 [\d.]+ 达到大额阈值 \d+"
+    r"|下单前 \d+ 分钟内领券 \d+ 次后下小额订单 [\d.]+,疑似领券套现"
+    r"|注册仅 [\d.]+ 小时即下单 [\d.]+\(新号大额\)"
+    r"|注册风险分 \d+\(阈值 \d+\)的新号下单 [\d.]+,账龄 [\d.]+ 小时", re.A)
+_DEVICE_HIT = re.compile(r"设备 (.+?) 指纹命中: (.+)", re.S)
+_RISKY_DEVICE = re.compile(r"(.+?): (.+)", re.S)
+_DEVICE_FLAGS = frozenset(("模拟器", "root", "hook", "hook 注入"))
+_EMULATOR = re.compile(r"模拟器\((.+)\)", re.S)
+_DATE = r"\d{4}-\d\d-\d\d(?: \d\d:00)?"
+_BUCKET = re.compile(_DATE, re.A)
+_BUCKET_FIELDS = frozenset(("bucket", "benchmark_buckets", "worst_bucket"))
+_BENCHMARK_NOTE = re.compile("首桶 %s 事件偏少,基准偏弱;已按可获得桶计算,不必再调" % _DATE, re.A)
+_PSI_REFERENCE = re.compile(r"<[\d.]+ 稳定; [\d.]+~[\d.]+ 关注; >[\d.]+ 告警(?:;n<\d+ 的组记 null)?", re.A)
+_PATH = re.compile(r"(?:(?:login|register|order|coupon_claim)(?:×\d+)?(?:→(?!$)|$))+", re.A)
+_TRUNCATED = re.compile(r"共 \d+ [条键],已省略 \d+ [条个]", re.A)
+# Static explanations written in tool source. Notes about customer value stay out:
+# they reveal the customer's spending tier.
+NOTES = frozenset((
+    "features 内各数组与 buckets 顺序对齐;psi 为 null 的桶是基准或样本不足",
+    "漂移告警先查流量构成(伪正常流量养基线),不要直接重校准阈值",
+    "分桶后不足 2 个桶,无从比较;换更细的 time_grain 试试",
+    "分组 PSI 高 = 该群体行为异于大盘;渠道维度告警先查该渠道新号占比与注册风险分,再谈渠道处置",
+    "无账号主档,分群画像不可用",
+    "输出漂移先对照 feature_drift 定位层级:入参稳而输出动查规则/阈值,一起动是流量变化;确认攻击前不要动阈值",
+    "近阈密度告警是调阈值的强信号(对手已适应当前线),但改线仍走shadow_backtest → threshold_propose 全流程",
+    "按最近一桶新增账号数降序,只列前 8;counts 为逐桶累计,与 bucket 顺序对齐",
+    "数组与 buckets 对齐;IV 为 null 的桶是样本不足。欺诈率分母是桶内已标注账号,受标注节奏影响,连 label_observation 一起看",
+    "<0.02 无区分; 0.02~0.1 弱; 0.1~0.3 中; >0.3 强(经验档位,只用于排序解读)",
+    "指标只反映已标注账号;IV 高说明值得做规则/调阈值,方向看 risk_direction",
+    "指标只反映已标注账号;未标注=尚未表现,不代表正常",
+    "升黑:blacklist_add(list=black);出灰:blacklist_remove。均需 /approve 生效",
+    "snapshot=当前建议分布;历史转化只在有审批审计时计数。无变迁日志时不要把 recommendation 当已发生升黑率",
+    "深挖:命中理由 scan_all;漂移 feature_drift/rule_drift;对抗 adversary_watch;衰减 feature_risk(time_grain);申诉 appeal_review;告警确认/盯梢 duty_ops",
+    "建议仅供提案:threshold_propose 提交(限速 ±50%),CLI /approve 生效",
+    "账号级口径的方向验证;转正式规则需研究员实现 + 评审 + eval 回归",
+    "recommendation 只是排序建议;点名提交待审批才用 appeal_resolve;用户要求立即生效时不要提交,只说明须 /approve;accept 需说明为何现有证据不足以支撑原处置",
+    "当前数据集无可比对的生产决策日志,对账不可用;模拟结论请标注'未对账'",
+    "反事实回放:what-if != 生产决策;未写 pending/audit/mismatch/策略",
+))
+_NOTE_FIELDS = frozenset(("note", "trend_note", "gang_growth_note", "iv_reference"))
 _BAND = re.compile(r"[\[(]-?\d{1,9}(?:\.\d+)?, -?\d{1,9}(?:\.\d+)?[\])]")
 # Tool-authored instructions without data. Kept verbatim so the model stops when told to.
 GUIDANCE = (
@@ -298,6 +342,38 @@ def _is_denial(text):
 
 
 GUIDANCE_FIELDS = frozenset(("stop_reason", "speak"))
+
+
+def _is_tool_text(field, text):
+    """Fixed wording from the tools whose only variables are numbers, dates and event types."""
+    return bool(field in _NOTE_FIELDS and text in NOTES
+                or field in _BUCKET_FIELDS and _BUCKET.fullmatch(text)
+                or field == "benchmark_note" and _BENCHMARK_NOTE.fullmatch(text)
+                or field == "psi_reference" and _PSI_REFERENCE.fullmatch(text)
+                or field == "path" and _PATH.fullmatch(text)
+                or field == "_truncated" and _TRUNCATED.fullmatch(text))
+
+
+def _device_flags(tokenizer, text):
+    """Known fingerprint flags, with the emulator brand tokenized; None when anything else is present."""
+    flags = []
+    for flag in text.split("、"):
+        brand = _EMULATOR.fullmatch(flag)
+        if brand:
+            flag = "模拟器(%s)" % tokenizer._token("TEXT", brand.group(1))
+        elif flag not in _DEVICE_FLAGS:
+            return None
+        flags.append(flag)
+    return "、".join(flags)
+
+
+def _rule_text(tokenizer, text):
+    """A rule's fixed wording with the device tokenized; None when the wording is not recognised."""
+    if _RULE_TEXT.fullmatch(text):
+        return text
+    hit = _DEVICE_HIT.fullmatch(text)
+    flags = hit and _device_flags(tokenizer, hit.group(2))
+    return flags and "设备 %s 指纹命中: %s" % (tokenizer._token("DEV", hit.group(1)), flags)
 
 
 def _is_guidance(text):
@@ -339,7 +415,7 @@ def project(tokenizer, name, value):
             return tokenizer._token(SENSITIVE[field], str(obj))
         if isinstance(obj, dict):
             if field in MAPPINGS:
-                return {tokenizer._token(MAPPINGS[field], str(k)): walk(v, "label" if field == "known_labels" else None) for k,v in obj.items()}
+                return {tokenizer._token(MAPPINGS[field], str(k)): walk(v, {"known_labels": "label", "device_flags": field}.get(field)) for k,v in obj.items()}
             fields = allowed if allowed is not None else FIELD_NAMES
             out = {k: walk(v, k, GRAPH_COMPONENT if name == "graph_relations" and k == "components" else None)
                    for k,v in obj.items() if k in fields}
@@ -366,19 +442,29 @@ def project(tokenizer, name, value):
                     or field in _RULE_FIELDS and _RULE_ID.fullmatch(obj)
                     or field == "band" and _BAND.fullmatch(obj)
                     or field in GUIDANCE_FIELDS and _is_guidance(obj)
-                    or field == "error" and _is_denial(obj)):
+                    or field == "error" and _is_denial(obj)
+                    or _is_tool_text(field, obj)):
                 return obj
+            if field == "risky_devices":
+                risky = _RISKY_DEVICE.fullmatch(obj)
+                flags = risky and _device_flags(tokenizer, risky.group(2))
+                if flags:
+                    return "%s: %s" % (tokenizer._token("DEV", risky.group(1)), flags)
+            readable = (_device_flags(tokenizer, obj) if field == "device_flags"
+                        else _rule_text(tokenizer, obj) if field == "reason" else None)
+            if readable:
+                return readable
             if field == "blacklist_hits":
                 return tokenizer.tokenize_data(obj, field)
             reason = _RULE_REASON.fullmatch(obj) if field == "reasons" else None
             if reason:
-                return reason.group(1) + tokenizer._token("TEXT", reason.group(2))
+                return reason.group(1) + (_rule_text(tokenizer, reason.group(2)) or tokenizer._token("TEXT", reason.group(2)))
             return tokenizer._token("TEXT", obj)
         if obj is None or isinstance(obj, bool):
             return obj
         if isinstance(obj, (int, float)):
             # rule_mining prices errors with configured weights, not customer value.
-            public = field in PUBLIC_NUMBERS or name == "rule_mining" and field == "expected_loss"
+            public = field in PUBLIC_NUMBERS or field in ("events", "window_start_ts", "effective_from") or name == "rule_mining" and field == "expected_loss"
             if public and math.isfinite(obj):
                 return obj
             return tokenizer._token("TEXT", str(obj))

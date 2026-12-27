@@ -15,7 +15,8 @@ _CLAIM = re.compile(
     r"|(?<!未)(?<!没)(?<!没有)提交了"
     r"|(?:申请|提案|决议)提交(?:成功|完毕)")
 # 最终回答里说"我现在提交":回答之后不会再有工具调用,没有记录就是没提交。
-_PROMISE = re.compile(r"(?:^-?|我)(?:现在|现(?=[按将把为提])|正在|马上|这就)(?:(?![不未没无可能需要]|建议).){0,12}?提交(?!的|人|后|前)")
+_PROMISE = re.compile(r"(?:^-?|(?<![要让])我)(?:现在|现(?=[按将把为提])|正在|马上|这就)(?:[A-Za-z0-9_]+|(?![不未没无可能需要]|建议).){0,12}?提交(?!的|人|后|前)")
+_ASKS_BACK = re.compile(r"^(?:还是|(?:这样)?(?:可以|好|行|对|是|同意|没问题)[吗么不]).*[?？吗]$")
 _CONDITION = re.compile(r"如果|假如|若|只要|一旦|等(?!级)|待你|(?<!申)请|的话|你(?:点名|确认|同意|回)|[后时]$")
 _ABOUT_PROPOSAL = re.compile(
     r"申请|提案|决议|审批|approve|pending|blacklist_|threshold_propose|appeal_resolve|_promote|_rollback"
@@ -45,10 +46,13 @@ def claims_submission(answer: str) -> bool:
     plain = re.sub(r"([A-Za-z_]\w*)\([^()\n]*\)", r"\1", plain)  # 工具调用的参数里有逗号,会把一句话切断
     above = ""  # 上一行:标题和"状态:已提交"可能分行写
     for line in filter(None, plain.splitlines()):
+        previous = ""  # "拉黑申请已备好。我现在提交。":宾语在前一句
         for sentence in _SENTENCE.findall(line):
-            if _ABOUT_PROPOSAL.search(sentence) or _ABOUT_PROPOSAL.search(above):
+            if (_ABOUT_PROPOSAL.search(sentence) or _ABOUT_PROPOSAL.search(above)
+                    or _PROMISE.search(sentence) and _ABOUT_PROPOSAL.search(previous)):
                 if _claims_in(sentence, above):
                     return True
+            previous = sentence
         above = line
     return False
 
@@ -61,7 +65,8 @@ def _claims_in(sentence: str, above: str) -> bool:
         if (promise and not any(map(_CONDITION.search, clauses[:index] + [clause[:promise.start()]]))
                 and not _NOT_ASSERTED.search(clause[:promise.start()])
                 and not _OTHER_OBJECT.search(clause[promise.end():])
-                and not re.search(r"[?？吗]$", sentence) and not _retracted(clauses[index + 1:])):
+                and not re.search(r"[?？吗]$", clause)
+                and not any(map(_ASKS_BACK.search, clauses[index + 1:index + 2])) and not _retracted(clauses[index + 1:])):
             return True
         for hit in _CLAIM.finditer(clause):
             before, after = clause[:hit.start()], clause[hit.end():]

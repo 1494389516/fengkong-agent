@@ -23,6 +23,7 @@ class ResultVisibilityTests(unittest.TestCase):
                 ("feature_drift", {"level": "warn", "psi": [0.31, None], "worst_psi": 0.31}),
                 ("rule_backtest", {"flag=review+reject": {"wide_precision": 0.9, "R001": 4}}),
                 ("device_intel", {"risk": "high", "is_emulator": True}),
+                ("policy_history", {"approved_by": "cli", "effective_from": 1784446991}),
                 ("rule_draft_test", {"conditions": [{"feature": "coupon_claims", "op": ">=", "value": 2}]}),
                 ("rule_eval", {"reason_codes": ["R006_DEVICE"], "stop_reason": GUIDANCE[0]})):
             with self.subTest(tool=name):
@@ -59,6 +60,47 @@ class ResultVisibilityTests(unittest.TestCase):
         out = self.project("get_event_evidence", {"blacklist_hits": ["uid=alice-9(black)"]})
         self.assertRegex(out["blacklist_hits"][0], r"^uid=UID_[0-9a-f]+\(black\)$")
         self.assertEqual(self.tok.detokenize(out["blacklist_hits"][0]), "uid=alice-9(black)")
+
+    def test_device_flags_and_rule_wording_are_readable_without_the_device(self):
+        reasons = ["R006: 设备 dev-raw-7 指纹命中: 模拟器(雷电)、root、hook 注入",
+                   "R002: 领券最短间隔 3s,累计 10 次,涉及 5 个 IP"]
+        out = self.project("account_profile", {
+            "current_verdict": {"reasons": reasons},
+            "monitor": {"risky_devices": ["dev-raw-7: root、hook"]},
+            "behavior_paths": {"top_paths": [{"path": "login→coupon_claim×20→order"}]}})
+        seen = out["current_verdict"]["reasons"]
+        self.assertRegex(seen[0], r"^R006: 设备 DEV_\w+ 指纹命中: 模拟器\(TEXT_\w+\)、root、hook 注入$")
+        self.assertEqual(seen[1], reasons[1])
+        self.assertEqual([self.tok.detokenize(r) for r in seen], reasons)
+        self.assertRegex(out["monitor"]["risky_devices"][0], r"^DEV_\w+: root、hook$")
+        self.assertEqual(out["behavior_paths"]["top_paths"][0]["path"], "login→coupon_claim×20→order")
+        graph = self.project("graph_relations", {"components": [{"device_flags": {"dev-raw-7": ["root", "张三"]}}]})
+        self.assertEqual(list(graph["components"][0]["device_flags"].values())[0][0], "root")
+        self.assertNotIn("张三", json.dumps(graph, ensure_ascii=False))
+
+    def test_wording_with_anything_unexpected_stays_tokenized(self):
+        for field, text in (
+                ("reasons", "R006: 设备 dev-raw-7 指纹命中: root、张三"),
+                ("reasons", "R001: uid=alice-9 命中black名单: 张三"),
+                ("reasons", "R002: 领券最短间隔 3s,累计 10 次,涉及 5 个 IP 张三"),
+                ("risky_devices", "dev-raw-7: 张三"), ("path", "login→张三"), ("bucket", "张三 2026-07-13"),
+                ("approved_by", "张三"), ("note", "张三"), ("note", "高价值账号:误伤代价高,reject 需要强证据,优先 review + 人工联系")):
+            with self.subTest(text=text):
+                seen = self.project("account_profile", {"result": {field: [text]}})["result"][field][0]
+                self.assertRegex(seen, r"^(?:R\d{3}: )?TEXT_\w+$")
+
+    def test_drift_dates_counts_and_notes_are_readable(self):
+        from agent.tools import dispatch
+        for name in ("feature_drift", "rule_drift", "adversary_watch", "feature_risk", "graylist_review"):
+            with self.subTest(tool=name):
+                raw = dispatch(name, {})
+                out = self.project(name, raw)
+                for field in ("note", "trend_note", "gang_growth_note", "iv_reference", "psi_reference",
+                              "benchmark_note", "benchmark_buckets"):
+                    if field in raw:
+                        self.assertEqual(out[field], raw[field])
+        self.assertEqual(self.project("feature_drift", dispatch("feature_drift", {}))["buckets"][0]["bucket"],
+                         dispatch("feature_drift", {})["buckets"][0]["bucket"])
 
     def test_losses_derived_from_customer_value_stay_tokenized(self):
         out = self.project("rule_backtest", {"cost": {
