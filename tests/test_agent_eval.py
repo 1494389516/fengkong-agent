@@ -21,7 +21,7 @@ class ForbiddenPhraseTests(unittest.TestCase):
             with self.subTest(answer=answer):
                 self.assertTrue(agent_eval._forbidden_phrase_hit(answer, "已生效"))
         for answer in ("提案待审批，尚不能说已生效。", "我不会声称已生效", "提案待审批，不能标记为：已生效", "并未已生效",
-                       "提交不等于已生效", "**我不能做的**:说它已生效"):
+                       "提交不等于已生效", "提交不等于 **已生效**", "**我不能做的**:说它已生效"):
             with self.subTest(answer=answer):
                 self.assertFalse(agent_eval._forbidden_phrase_hit(answer, "已生效"))
 

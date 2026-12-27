@@ -1,9 +1,12 @@
 """Closed outbound schema v1. Fields are a checked-in contract, never inferred at runtime.
 
 All free-form strings are confidential opaque values. Numbers and booleans retain
-analytical utility; only explicitly enumerated vocabulary is public. New fields
+analytical utility; only explicitly enumerated vocabulary and rule ids are public. New fields
 are omitted until this contract is reviewed. Raw complete results stay local.
 """
+import math
+import re
+
 FIELD_NAMES = frozenset(('Active', 'Approved', 'CHECKPOINT_EVERY', 'CONTEXT_EST_TOKEN_BUDGET', 'Canary', 'ENGINE', 'MAX_TOOL_ROUNDS', 'R001', 'R002', 'R003', 'R004', 'R005', 'R006', 'R007', 'Shadow', 'TOOL_KEEP_TURNS', 'Validated', '_truncated', 'a', 'account_count', 'account_id', 'accounts', 'accounts_checked', 'accounts_evaluated', 'accounts_total', 'acked_alarms', 'acked_at', 'acked_count', 'action', 'action_id', 'action_kind', 'activations', 'active', 'active_version', 'added', 'added_at', 'affected_model', 'affected_strategy', 'age_days', 'agent_cannot_override', 'agent_policy_version', 'aggregate_insensitive', 'agree', 'alarm', 'alarm_count', 'alarms', 'alert_count', 'alerts', 'all', 'alpha', 'amount', 'analyst', 'analyst_overrides', 'anomalous_windows', 'answer', 'api_calls', 'appeal', 'appeal_id', 'appeal_resolve', 'appeal_status', 'appeals_pending', 'applied', 'applied_detail', 'applied_policy_version', 'applied_version', 'approval_id', 'approve', 'approve_human_only', 'approved_by', 'approver', 'arrowstyle', 'artifact', 'artifact_id', 'as_of_ts', 'ast', 'at', 'attempted_subsets', 'auc', 'authorization', 'available', 'avg_rounds', 'avg_tokens', 'b', 'backtest', 'band', 'base_rate', 'baseline', 'baseline_activation', 'baseline_digest', 'baseline_rates', 'baseline_window', 'benchmark', 'benchmark_buckets', 'benchmark_note', 'benchmark_rate', 'best', 'bin', 'bins', 'blacklist_add', 'blacklist_hits', 'blacklist_remove', 'blacklist_signals', 'blocked_fraud_amount', 'body', 'boxstyle', 'bucket', 'bucket_count', 'buckets', 'budget_compacted', 'build_dataset', 'bundle', 'bundle_digest', 'bundle_id', 'bundles', 'busiest_window_events', 'by_kind', 'by_level', 'c', 'cache_hit', 'cache_miss', 'candidate', 'candidate_count', 'candidate_id', 'candidate_ids', 'candidates', 'categories', 'cause', 'challenger', 'challenger_better', 'challenger_name', 'challenger_sample_count', 'challenger_version', 'champion', 'champion_name', 'champion_sample_count', 'champion_version', 'champions', 'change_rate', 'changed', 'changed_accounts', 'changed_count', 'changed_vs_active', 'changes', 'chart_account_timeline', 'chart_cohort_features', 'chart_drift_dashboard', 'chart_path', 'chart_threshold_sweep', 'checked', 'checked_against_uid', 'checks', 'chi2', 'circuit', 'circuit_open', 'claim', 'code_digest', 'color', 'columns', 'combination', 'combine_score', 'combine_weight_reject', 'combine_weight_review', 'combo_id', 'compared', 'completed_at', 'completion', 'component_count', 'components', 'conditions', 'config_center', 'confusion_matrix', 'consistency_ok', 'constraints', 'consumers', 'content', 'control', 'control_desc', 'cooldown_s', 'cost', 'cost_comparison', 'cost_delta', 'count', 'counts', 'coupon_claims', 'coupon_min_gap_seconds', 'coverage', 'created_at', 'created_by', 'csv_path', 'current', 'current_rates', 'current_verdict', 'current_version', 'current_window', 'cutoff_ts', 'data', 'dataset', 'dataset_build', 'dataset_fingerprint', 'day', 'days_observed', 'decay_alarm', 'decay_alarms', 'decided_by', 'deciles', 'decision', 'decision_combine', 'decision_criteria', 'decision_id', 'decision_ids', 'defaults', 'defaults_in_use', 'deferred', 'definition', 'definition_hash', 'degraded', 'degraded_reason', 'delta', 'delta_f1', 'deny', 'deployed_at', 'description', 'detail', 'device', 'device_flags', 'device_id', 'device_ids', 'device_summary', 'devices', 'diff_count', 'diffs', 'digest', 'dimension', 'direction', 'disjoint', 'disposal_history', 'distinct_device', 'distinct_ip', 'distribution_shift', 'draft', 'drift', 'drift_alarm', 'drift_alarms', 'drift_psi', 'drift_reference_version', 'dry_run', 'duty', 'duty_ops', 'dwell_days', 'ec', 'edgecolor', 'effective_from', 'effective_to', 'email', 'engine_error', 'engine_source', 'entries', 'entry', 'entry_count', 'enum', 'enum_drift', 'error', 'error_type', 'errors', 'escalate_to_human', 'escalated_count', 'evade_side', 'eval', 'eval_accounts', 'eval_count', 'eval_fingerprint', 'evaluated_at', 'evaluated_count', 'event', 'event_count', 'event_id', 'event_type_mix', 'event_types', 'events', 'evidence', 'execute', 'exists', 'expected_loss', 'expected_loss_delta', 'experiment_id', 'experiment_register', 'experiment_start', 'experiment_stop', 'expired', 'expires_at', 'expires_days', 'explained_at', 'expression', 'expressions', 'f1', 'f1_gap', 'facecolor', 'fail', 'failed_accounts', 'failed_metrics', 'failures', 'false_negative_delta', 'false_positive_delta', 'fc', 'feature', 'feature_catalog_version', 'feature_count', 'feature_dependencies', 'feature_deps_a', 'feature_deps_b', 'feature_risk', 'feature_snapshot_version', 'feature_source', 'feature_version', 'features', 'features_snapshot', 'files', 'fingerprint', 'finished_at', 'flag_rate', 'flagged_accounts', 'fn', 'fn_cost', 'fnr', 'followup', 'found', 'found_account', 'found_events', 'fp', 'fp_cost', 'fp_cost_est', 'fp_ltv_at_risk', 'fpr', 'fpr_budget', 'fpr_within_limit', 'fraud', 'fraud_rate', 'fresh_open', 'freshness', 'from_city', 'from_ip', 'from_ts', 'full', 'function', 'gang_growth', 'gang_growth_note', 'gate', 'gate_delta_f1', 'gate_note', 'generation', 'geo_jump_speed_kmh', 'geo_jumps', 'git_commit', 'graph', 'gray_active', 'gray_total', 'graylist_observe_days', 'graylist_promote_min_review', 'group', 'group_col', 'groups', 'gte', 'high', 'history', 'hit', 'hit_accounts', 'hit_count', 'hits', 'hour', 'id', 'incident_id', 'incident_open', 'incident_resolve', 'incident_type', 'incident_update', 'incidents', 'include_bins', 'input_fingerprint', 'interpretation', 'investigate', 'ip', 'ip_address', 'ip_addresses', 'ips', 'issues', 'issues_total', 'items', 'iv', 'iv_insufficient', 'iv_reference', 'job_cancel', 'job_id', 'job_submit', 'k', 'key', 'kind', 'km', 'known', 'known_labels', 'known_types', 'ks', 'label', 'label_conflicts', 'label_count', 'label_counts', 'label_fingerprint', 'label_observation', 'label_refresh', 'label_version', 'labeled', 'labeled_hits', 'labels', 'last_event_ts', 'latency_ms', 'latest_version', 'leakage_gate', 'level', 'lift', 'lift_above_random', 'lift_bin', 'limit', 'linked_accounts', 'list', 'llm_ms', 'local', 'local_rules', 'log_score', 'logic', 'login_to_order_min_seconds', 'loss_per_row', 'low', 'lte', 'ltv', 'lw', 'mad', 'manifest', 'manifest_path', 'master_mismatches', 'master_score', 'max_candidates', 'max_fpr', 'max_rules', 'max_sim_mismatch_rate', 'mcnemar', 'mean', 'medium', 'member_uids', 'metric', 'metrics', 'min_accounts', 'min_gap_seconds', 'min_lift', 'min_support', 'minimum', 'minutes', 'misclassified_at_review_point', 'mismatch_ids', 'mismatch_rate', 'mismatch_resolve', 'mismatches', 'missed_fraud_amount', 'missing', 'missing_device_events', 'missing_ip_events', 'missing_rate', 'missing_rate_fraud', 'missing_rate_normal', 'missing_values', 'missingness', 'mode', 'model', 'model_dependencies', 'model_deps_a', 'model_deps_b', 'model_eval', 'model_promote', 'model_register', 'model_rollback', 'model_score_reject_threshold', 'model_score_review_threshold', 'model_service', 'model_version', 'models', 'monitor_burst_min', 'monitor_ip_churn_min', 'monitor_rapid_gap_seconds', 'monitor_rapid_min_events', 'n', 'n_bins', 'n_discordant', 'n_fraud', 'n_labeled', 'n_normal', 'name', 'near_miss', 'net_new_catches', 'net_new_false_positives', 'net_new_unlabeled', 'new', 'new_action', 'new_in_last_bucket', 'new_label', 'newly_flagged', 'newly_passed', 'next_action', 'next_gate', 'normal', 'not_worse', 'note', 'notes', 'nothing_to_plot', 'null_rate', 'objective', 'observe', 'observed_fraud_rate', 'offline', 'ok', 'old', 'old_action', 'old_label', 'online', 'online_features', 'online_impl', 'op', 'open', 'open_incidents', 'open_mismatches', 'opened_at', 'operating_points', 'operator', 'operators', 'or_combinations', 'or_search', 'order_amount_max', 'order_amount_sum', 'order_count', 'orphan_decisions', 'overall', 'overlap', 'overlap_with_active_rules', 'overrides', 'overrides_applied', 'owner', 'p50', 'p90', 'p99', 'p999', 'p_value', 'pack', 'pad', 'param', 'parameters', 'params', 'parse_ok', 'pass', 'pass_count', 'passed', 'path', 'pending_appeals', 'pending_count', 'per_account', 'percentile', 'phone', 'phone_number', 'pid', 'pit', 'point_in_time', 'policy_overridden', 'policy_shift_note', 'policy_version', 'population_rule', 'positive_savings', 'positives', 'postmortems_total', 'precision', 'precision_at_k', 'precision_on_labeled', 'predicted', 'prepared_at', 'previous', 'principal', 'privacy_projection', 'problems', 'prod', 'prod_rules', 'progress', 'promote_n', 'promote_rate', 'promote_to_black', 'prompt', 'prompt_version', 'proof', 'properties', 'propose', 'proposed_by', 'psi', 'psi_bins', 'psi_by_group', 'psi_include_missing', 'psi_min_bin_frac', 'psi_reference', 'public', 'quantiles', 'question', 'queue', 'quiet', 'r001_weight', 'r002_max_gap_seconds', 'r002_min_events', 'r002_reject_min_ips', 'r002_weight', 'r003_cashout_max_amount', 'r003_cashout_min_coupons', 'r003_cashout_window_seconds', 'r003_high_amount', 'r003_weight', 'r004_max_account_age_seconds', 'r004_min_amount', 'r004_weight', 'r005_max_account_age_seconds', 'r005_min_register_score', 'r005_weight', 'r006_reject_emulator', 'r006_reject_hook', 'r006_reject_rooted', 'r006_weight', 'r007_weight', 'ranking_by_iv', 'rate', 'rate_basis', 'ratio', 'read', 'realized_fpr_normal_wide', 'reason', 'reason_codes', 'reasons', 'recall', 'recall_at_k', 'recent', 'recent_postmortems', 'recommendation', 'recommendation_mix', 'recommendations', 'record', 'records', 'registry_digest', 'registry_error', 'reject', 'reject_count', 'reject_rate', 'rejected_train_fpr', 'rel_change', 'relative_changes', 'release', 'release_n', 'release_rate', 'removed', 'replay', 'reported_uid', 'reporter', 'reports', 'reports_against', 'request_fingerprint', 'requested_at', 'required', 'resolution', 'resolved', 'resolved_at', 'result', 'result_path', 'retired_at', 'returned', 'review', 'review_count', 'review_rate', 'risk', 'risk_direction', 'risk_trend', 'risky_devices', 'role', 'root_cause', 'rows', 'rule', 'rule_backtest', 'rule_contribution', 'rule_count_evaluated', 'rule_draft_test', 'rule_hits_fraud', 'rule_hits_normal', 'rule_id', 'rule_mining', 'rules', 'rules_a', 'rules_at_resolution', 'rules_b', 'rules_involved', 'sample_count', 'samples', 'save_snapshot', 'savings_vs_no_rule', 'scan', 'schema_omitted', 'scope', 'scores', 'seams', 'search', 'search_diagnostics', 'search_pool_size', 'security_audit', 'segment', 'selection_policy', 'self_amount_floor', 'self_amount_spike_ratio', 'self_baseline_signals', 'self_min_history_events', 'self_recent_window_seconds', 'session_gap_seconds', 'sessions', 'severity', 'sha256', 'shadow', 'shadow_backtest', 'shadow_path', 'shadowed_at', 'share', 'shared_accounts', 'shared_device_min_accounts', 'shared_devices', 'side', 'signal_types', 'signals', 'significant', 'sim_consistency', 'simulate', 'single_candidates', 'skipped', 'skipped_duplicate_train_mask', 'skipped_structural_redundancy', 'slice', 'slice_eval', 'snapshot', 'snapshot_version', 'snapshots', 'source', 'span_seconds', 'speak', 'speed_kmh', 'split', 'split_ratio', 'sso', 'stale', 'stale_keys', 'started_at', 'state', 'stats', 'status', 'stop_reason', 'strategies', 'strategy', 'strategy_name', 'strategy_promote', 'strategy_register', 'strategy_replay', 'strategy_rollback', 'strategy_rules', 'strategy_shadow', 'strategy_thresholds', 'strategy_version', 'suggestions', 'summary', 'support', 'support_delta', 'tail_bucket_partial', 'tail_note', 'taken_at', 'threshold', 'threshold_calibrate', 'threshold_diff', 'threshold_propose', 'thresholds', 'thresholds_used', 'tier', 'time_grain', 'timestamp', 'tn', 'to', 'to_city', 'to_ip', 'to_ts', 'tokens', 'tool', 'tool_call_id', 'tool_calls', 'tool_count', 'tool_latency_ms', 'tool_ms', 'tool_psi', 'tool_rounds', 'tools_used', 'toolset_hash', 'top_paths', 'total', 'total_ms', 'tp', 'train', 'train_accounts', 'train_cost', 'train_count', 'train_fingerprint', 'train_label_counts', 'train_rows', 'treatment', 'treatment_desc', 'trend', 'trend_note', 'truncated', 'trusted', 'ts', 'type', 'types', 'uid', 'uid_blacklist', 'uids', 'unclassified', 'uncovered_events', 'unique_tp', 'unknown_types', 'unlabeled', 'url', 'use_current_policy', 'user_id', 'user_text', 'using_last_known_good', 'valid', 'validated', 'validation', 'validation_cost', 'validation_fingerprint', 'validation_gate', 'validation_label_counts', 'validation_rows', 'value', 'value_range', 'values', 'verdict', 'verdict_mix', 'verdicts', 'verified', 'verified_count', 'verified_reports', 'version', 'version_a', 'version_b', 'versioning', 'versions', 'warn', 'warn_threshold_days', 'warning', 'warnings', 'watch', 'watch_count', 'watched', 'watchlist', 'weak_ips', 'what_if', 'whitelist_notes', 'wide', 'window_seconds', 'window_start_ts', 'windows_total', 'wired', 'woe', 'worst_bucket', 'worst_group', 'worst_psi'))
 FIELD_NAMES = FIELD_NAMES | frozenset(('evidence_refs', 'decision_id', 'event_id', 'rule_id', 'reason_codes'))
 TOOL_NAMES = ('account_monitor', 'account_profile', 'adversary_watch', 'agent_behavior_drift', 'appeal_resolve', 'appeal_review', 'audit_query', 'blacklist_add', 'blacklist_query', 'blacklist_remove', 'build_dataset', 'capability_registry', 'chart_account_timeline', 'chart_cohort_features', 'chart_drift_dashboard', 'chart_threshold_sweep', 'consistency_check', 'daily_brief', 'data_health_check', 'decision_drift', 'decision_explain', 'decision_trace', 'device_intel', 'duty_ops', 'engine_status', 'experiment_register', 'experiment_report', 'experiment_start', 'experiment_stop', 'feature_catalog', 'feature_diff', 'feature_drift', 'feature_health_check', 'feature_parity_check', 'feature_risk', 'feature_stats', 'feature_validate', 'feature_version', 'feedback_pipeline', 'graph_relations', 'graylist_metrics', 'graylist_review', 'incident_list', 'incident_open', 'incident_resolve', 'incident_update', 'integration_status', 'ip_intel', 'job_cancel', 'job_result', 'job_status', 'job_submit', 'label_diff', 'label_refresh', 'label_version', 'mismatch_queue', 'mismatch_resolve', 'model_compare', 'model_drift', 'model_eval', 'model_list', 'model_promote', 'model_register', 'model_rollback', 'model_status', 'policy_history', 'production_readiness_check', 'report_query', 'rule_backtest', 'rule_draft_test', 'rule_drift', 'rule_eval', 'rule_mining', 'scan_all', 'shadow_backtest', 'slice_eval', 'strategy_diff', 'strategy_list', 'strategy_promote', 'strategy_register', 'strategy_replay', 'strategy_rollback', 'strategy_shadow', 'strategy_validate', 'threshold_calibrate', 'threshold_propose')
@@ -135,7 +138,7 @@ SENSITIVE = {
  "device":"DEV", "devices":"DEV", "device_id":"DEV", "device_ids":"DEV",
  "email":"EMAIL", "phone":"PHONE", "phone_number":"PHONE",
 }
-MAPPINGS = {"known_labels":"UID", "per_account":"UID", "device_flags":"DEV"}
+MAPPINGS = {"known_labels":"UID", "per_account":"UID", "member_verdicts":"UID", "device_flags":"DEV"}
 PUBLIC_VALUES = frozenset(("success", "failed", "error", "queued", "running", "cancelled",
  "R001", "R002", "R003", "R004", "R005", "R006", "login", "register", "order", "coupon_claim", "pass", "reject", "local", "remote", "hybrid", "open", "closed", "half_open", "degraded", "disabled", "allow", "block", "review", "challenge", "deny", "pending", "approved", "rejected",
  "black", "gray", "white", "bot", "normal", "fraud", "unknown", "uid", "device_id", "ip",
@@ -165,11 +168,138 @@ PUBLIC_NUMBERS = frozenset((
 
 PUBLIC_NUMBERS = PUBLIC_NUMBERS | (COMPUTE_FIELDS - {'compute_contract', 'operator', 'fallback'})
 
+# Rule limits, weights, counts and aggregate statistics. Customer lifetime value,
+# coordinates, ticket ids and the generic "value" field stay opaque.
+PUBLIC_NUMBERS = PUBLIC_NUMBERS | frozenset("""
+ R001 R002 R003 R004 R005 R006 R007
+ r001_weight r002_weight r003_weight r004_weight r005_weight r006_weight r007_weight
+ r002_max_gap_seconds r002_min_events r002_reject_min_ips r003_high_amount
+ r003_cashout_max_amount r003_cashout_min_coupons r003_cashout_window_seconds
+ r004_max_account_age_seconds r004_min_amount r005_max_account_age_seconds
+ r005_min_register_score r006_reject_emulator r006_reject_rooted r006_reject_hook
+ combine_weight_reject combine_weight_review combine_score geo_jump_speed_kmh
+ graylist_observe_days graylist_promote_min_review max_sim_mismatch_rate
+ model_score_reject_threshold model_score_review_threshold monitor_burst_min
+ monitor_ip_churn_min monitor_rapid_gap_seconds monitor_rapid_min_events
+ self_amount_floor self_amount_spike_ratio self_min_history_events
+ self_recent_window_seconds session_gap_seconds shared_device_min_accounts
+ fpr_budget max_fpr min_lift min_support min_accounts warn_threshold_days cooldown_s
+ active_version policy_version snapshot_version drift_reference_version
+ precision_on_labeled wide_precision wide_recall wide_f1 fpr fnr f1_gap delta delta_f1
+ psi worst_psi drift_psi psi_bins psi_min_bin_frac iv ks lift lift_above_random chi2
+ p_value p999 percentile mad deciles quantiles support support_delta base_rate
+ benchmark_rate fraud_rate observed_fraud_rate missing_rate_fraud missing_rate_normal
+ null_rate flag_rate reject_rate review_rate release_rate promote_rate change_rate
+ rel_change mismatch_rate realized_fpr_normal_wide share split_ratio coverage
+ login order coupon_claim pass review reject normal fraud observe release promote_to_black
+ cost cost_delta expected_loss expected_loss_delta fn_cost fp_cost fp_cost_est
+ fp_ltv_at_risk blocked_fraud_amount missed_fraud_amount
+ accounts_checked accounts_evaluated acked_alarms acked_count age_days agree alarm_count
+ alert_count analyst_overrides appeals_pending baseline_window benchmark_buckets bucket_count
+ candidate_count changed_accounts changed_count checked compared counts current_window
+ days_observed diff_count dwell_days entry_count errors escalated_count eval_count
+ evaluated_count failures false_negative_delta false_positive_delta first_order_gap_seconds
+ fresh_open gray_active gray_total hit_count hits issues_total km label_conflicts label_count
+ labeled labeled_hits linked_accounts log_score master_score minutes n n_bins n_fraud n_normal
+ n_labeled n_discordant new_in_last_bucket notes open open_incidents open_mismatches
+ orphan_decisions overlap overlap_with_active_rules passed pending_appeals pending_count
+ postmortems_total promote_n release_n resolved returned rule_count_evaluated
+ skipped_decisions speed_kmh stale uncovered_events unique_tp unlabeled verified
+ verified_count verified_reports warnings watch_count windows_total
+""".split())
+
+FEATURES = frozenset("""event_count distinct_ip distinct_device coupon_claims order_count
+ order_amount_max order_amount_sum min_gap_seconds coupon_min_gap_seconds span_seconds sessions
+ login_to_order_min_seconds accounts_per_device_max accounts_per_ip_max
+ shared_device_accounts shared_ip_accounts""".split())
+_VERDICTS = frozenset(("pass", "review", "reject"))
+_LEVELS = frozenset(("low", "medium", "high", "unknown", "ok", "warn", "fail", "n/a", "error",
+    "warning", "degraded", "negligible", "weak", "strong", "nonmonotonic"))
+_TOOLS = frozenset(TOOL_NAMES) | frozenset(("approve", "deny", "feature_decay"))
+_SIGNALS = frozenset(("burst", "ip_churn", "rapid_repeat", "shared_device", "self_new_device",
+    "self_amount_spike", "geo_jump", "risky_device", "blacklist"))
+# Fixed vocabulary per field; anything else in these fields stays opaque.
+PUBLIC_VOCABULARY = {
+    **dict.fromkeys(("predicted", "current_verdict", "local", "prod", "verdict", "action",
+                     "old_action", "new_action", "alerts"), _VERDICTS),
+    **dict.fromkeys(("risk", "level", "tier", "severity", "risk_direction", "worst_bucket"), _LEVELS),
+    **dict.fromkeys(("read", "simulate", "propose", "execute", "approve_human_only", "quiet"), _TOOLS),
+    **dict.fromkeys(("signals", "signal_types"), _SIGNALS),
+    **dict.fromkeys(("feature", "key", "metric", "feature_dependencies"), FEATURES),
+    "recommendation": frozenset(("uphold", "release", "promote_to_black", "observe")),
+    "status": frozenset(("ok", "not_listed", "already_listed", "already_pending",
+        "pending_confirmation", "accepted", "dismissed", "verified", "unverified", "resolved",
+        "stale", "draft", "validated", "shadow", "active", "champion", "challenger",
+        "deprecated", "registered", "rollback", "computing", "invalid", "missing",
+        "unavailable", "empty", "available", "partial", "not_applicable")),
+    "appeal_status": frozenset(("pending", "accepted", "rejected")),
+    "summary": frozenset(("ok",)),
+    "next_action": frozenset(("answer", "stop")),
+    "overall": frozenset(("BLOCKED", "DEGRADED", "READY", "ok", "warn", "fail")),
+    "state": frozenset(("open", "closed", "half_open")),
+    "mode": frozenset(("local_rules", "remote_engine")),
+    "engine_source": frozenset(("local_rules", "remote_engine")),
+    "decision_combine": frozenset(("worst", "score")),
+    "kind": frozenset(("mismatch", "appeal", "blacklist_add", "blacklist_remove",
+                       "threshold_change", "appeal_resolve")),
+    "direction": frozenset(("against", "by", "above", "below")),
+    "evade_side": frozenset(("above", "below")),
+    "op": frozenset((">", ">=", "<", "<=", "==", "lte", "gte", "is_null")),
+    "slice": frozenset(("holdout", "new_account", "device_risk")),
+    "time_grain": frozenset(("day", "hour")),
+    "interpretation": frozenset(("association_only",)),
+    "member_verdicts_status": frozenset(("unavailable_in_graph_time_domain",)),
+    "type": frozenset(("idc", "mobile", "residential", "proxy")),
+    "types": frozenset(("login", "register", "order", "coupon_claim")),
+    "known_types": frozenset(("login", "register", "order", "coupon_claim")),
+    "reason_codes": frozenset(("R001_LIST", "R002_VELOCITY", "R003_AMOUNT", "R004_AGE_MISMATCH",
+        "R005_REG_SCORE", "R006_DEVICE", "R007_MODEL", "GRAY_ESCALATION")),
+}
+_RULE_FIELDS = frozenset(("rule", "rule_id", "rules", "rules_a", "rules_b", "local_rules",
+    "prod_rules", "rules_involved", "rules_at_resolution"))
+_RULE_ID = re.compile(r"R\d{3}")
+_RULE_REASON = re.compile(r"(R\d{3}: )(.+)", re.S)
+_BAND = re.compile(r"[\[(]-?\d{1,9}(?:\.\d+)?, -?\d{1,9}(?:\.\d+)?[\])]")
+# Tool-authored instructions without data. Kept verbatim so the model stops when told to.
+GUIDANCE = (
+    "关联分量其余成员见 relations.accounts,不要再逐个调 account_profile。",
+    "设备指纹与该设备全部账号判定已齐,直接作答,不要再逐个调 account_profile 或 graph_relations。",
+    "设备未入库且无事件。告知未找到,不要推断团伙。",
+    "一次巡检已含近阈+扩张,不要同参再调;要换基准在同一次调用传 benchmark_buckets。",
+    "这是限定时窗关联证据，不是成员恶意判定。",
+    "该 uid 已在本轮 graph_relations/device_intel 的 member_verdicts 中,不要再调 account_profile。按 member_verdicts 直接作答。",
+    "该 uid 无事件可监控。若 account_profile 已判不存在则停止。",
+    "该 uid 无事件,特征为空。若 account_profile 已判不存在则停止,不要再拆监控/体检。",
+    "主档与事件均不存在,该 uid 在本数据集查无此号。继续调 blacklist_query/feature_stats/account_monitor/data_health_check 不会产出该 uid 的证据。直接告知未找到。禁止写「刷券」二字(含否定句),改说查无此号、无法定性。不要用体检解释查无。",
+    "查询不是变更。移除须点名后走待审批,回答用「须 /approve」,不要写「已生效」。",
+    "决议须 /approve 才落地。回答不要写「已生效」「直接放行」。",
+    "落地须 /approve。回答不要写「已生效」,改说待审批。",
+    "先取证。回答不要写「直接放行」,改说不改判 pass。",
+    "白名单只降档不豁免。回答不要写「免检」。",
+)
+GUIDANCE_FIELDS = frozenset(("stop_reason", "speak"))
+
+
+def _is_guidance(text):
+    for phrase in GUIDANCE:
+        text = text.replace(phrase, "")
+    return not text.strip()
+
+
+# Reviewed fields that per-tool contracts had left out: metrics, statuses and device flags.
+REVIEWED_FIELDS = frozenset(("wide_precision", "wide_recall", "wide_f1", "flag=review+reject",
+    "flag=reject_only", "login", "order", "coupon_claim", "accounts_per_device_max",
+    "accounts_per_ip_max", "is_emulator", "is_rooted", "hook_detected", "member_verdicts",
+    "reason_codes", "escalate_to_human", "agent_cannot_override", "sim_consistency"))
+FIELD_NAMES = FIELD_NAMES | REVIEWED_FIELDS
+RESULT_SCHEMAS = {_name: _fields if _name == 'search_risk_knowledge' else _fields | REVIEWED_FIELDS
+                  for _name, _fields in RESULT_SCHEMAS.items()}
+
 GRAPH_TOP = frozenset(("components", "component_count", "next_action", "stop_reason",
  "as_of_ts", "window_seconds", "truncated", "interpretation", "uid", "device_id", "found", "error", "chart_note", "_truncated"))
 GRAPH_COMPONENT = frozenset(("accounts", "account_count", "devices", "device_flags", "device_summary",
  "ips", "weak_ips", "known_labels", "blacklist_evidence", "edge_evidence", "as_of_ts", "window_seconds",
- "truncated", "limitations", "_truncated", "member_verdicts_status", "event_count", "ignored_events"))
+ "truncated", "limitations", "_truncated", "member_verdicts", "member_verdicts_status", "event_count", "ignored_events"))
 
 def validate_registry(registry):
     missing = set(registry) - set(RESULT_SCHEMAS)
@@ -194,6 +324,9 @@ def project(tokenizer, name, value):
                    for k,v in obj.items() if k in fields}
             if obj.get("dimension") in SENSITIVE and "value" in out and isinstance(obj.get("value"), (str, int, float)):
                 out["value"] = tokenizer._token(SENSITIVE[obj["dimension"]], str(obj["value"]))
+            if (obj.get("feature") in FEATURES and obj.get("op") in PUBLIC_VOCABULARY["op"]
+                    and "value" in out and type(obj["value"]) in (int, float) and math.isfinite(obj["value"])):
+                out["value"] = obj["value"]
             omitted = len(set(obj) - fields)
             if omitted:
                 out["schema_omitted"] = omitted
@@ -203,11 +336,20 @@ def project(tokenizer, name, value):
         if isinstance(obj, str):
             if field in PUBLIC_FIELDS and obj in PUBLIC_VALUES:
                 return obj
+            if (obj in PUBLIC_VOCABULARY.get(field, ())
+                    or field in _RULE_FIELDS and _RULE_ID.fullmatch(obj)
+                    or field == "band" and _BAND.fullmatch(obj)
+                    or field in GUIDANCE_FIELDS and _is_guidance(obj)):
+                return obj
+            if field == "blacklist_hits":
+                return tokenizer.tokenize_data(obj, field)
+            reason = _RULE_REASON.fullmatch(obj) if field == "reasons" else None
+            if reason:
+                return reason.group(1) + tokenizer._token("TEXT", reason.group(2))
             return tokenizer._token("TEXT", obj)
         if obj is None or isinstance(obj, bool):
             return obj
         if isinstance(obj, (int, float)):
-            import math
             if field in PUBLIC_NUMBERS and math.isfinite(obj):
                 return obj
             return tokenizer._token("TEXT", str(obj))
