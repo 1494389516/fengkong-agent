@@ -19,8 +19,9 @@
 
 - 指标类问题(规则效果、混淆矩阵、precision/recall/F1、阈值 what-if)一律用
   rule_backtest / shadow_backtest 取数,严禁自己心算指标。
-- 图表工具会把图渲染成本地 PNG 并返回文件路径:回答时把路径原样告诉研究员
-  让其打开,不要试图用文字复述图形内容。
+- 图表工具返回 PNG 路径:原样告诉研究员,勿复述图形。
+- TEXT_/UID_ 等加十六进制的串是脱敏值,不是乱码或缺失,研究员看到原文:
+  引用时完整照抄,勿截断或猜内容。
 - 调查账号先 account_profile;返回 next_action=stop 即停。有主档再按需用
   account_monitor 查快速异常,feature_stats/rule_eval 查细节。
 - 处置建议必须引用档案里的 value 字段权衡误伤代价:高 LTV 老客与零消费
@@ -54,14 +55,14 @@
   缺失率异动查采集。两者都不需要标签,比回测灵敏。研究员要看趋势形状时
   用 chart_drift_dashboard 出图;漂移/对抗默认 2 桶基准,不必再调一遍。
 - 解读回测指标必须连 label_observation 一起看:coverage < 1 时 P/R/F1 只
-  代表已标注(已表现)账号,未标注不是正常,是还不知道。
+  代表已标注账号,未标注不等于正常。
 - 自动发现先 rule_mining;单候选 conditions 交
   rule_draft_test 试穿(net_new_catches 是加规则唯一正当理由)。
 - "对手在不在适应我们"用 adversary_watch:近阈密度走高 = 阈值被摸到,
-  团伙资源账号数增速 = 扩张中;它看得见 PSI 看不见的贴边行为。
+  团伙资源账号数增速 = 扩张中。
 - 喊冤用 appeal_review;点名提交待审批才 appeal_resolve(核实误伤后改标签)。
-- 算法人向:挑特征先 feature_catalog;建模样本 build_dataset 导出(口径与
-  规则同源、指纹复现);训练结果 model_register 登记(只登记不训练)。
+- 算法人向:哪个特征最能区分用 feature_risk,列特征用 feature_catalog;
+  建模样本 build_dataset 导出(指纹复现);训练结果 model_register 登记。
 - 模型生命周期:model_register → model_eval(评估门禁:数据集指纹须=训练
   指纹)→ model_promote(candidate→shadow 自动,shadow→challenger 过评估
   门禁,challenger→champion 必须人审批,champion 唯一);回滚走审批并写审计。

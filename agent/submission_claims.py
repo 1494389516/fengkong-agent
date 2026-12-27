@@ -14,6 +14,9 @@ _CLAIM = re.compile(
     r"|已经?(?:成功)?(?:进入?|加入|写入|放入)待?审批队列"
     r"|(?<!未)(?<!没)(?<!没有)提交了"
     r"|(?:申请|提案|决议)提交(?:成功|完毕)")
+# 最终回答里说"我现在提交":回答之后不会再有工具调用,没有记录就是没提交。
+_PROMISE = re.compile(r"(?:^-?|我)(?:现在|现(?=[按将把为提])|正在|马上|这就)(?:(?![不未没无可能需要]|建议).){0,12}?提交(?!的|人|后|前)")
+_CONDITION = re.compile(r"如果|假如|若|只要|一旦|等(?!级)|待你|(?<!申)请|的话|你(?:点名|确认|同意|回)|[后时]$")
 _ABOUT_PROPOSAL = re.compile(
     r"申请|提案|决议|审批|approve|pending|blacklist_|threshold_propose|appeal_resolve|_promote|_rollback"
     r"|拉黑|升黑|加黑|加白|加灰|名单|阈值", re.I)
@@ -37,7 +40,7 @@ _SUBMITTED = ("pending_confirmation", "already_pending")
 
 
 def claims_submission(answer: str) -> bool:
-    """回答是否声称提案已经提交。"""
+    """回答是否声称提案已经提交,或正在提交。"""
     plain = re.sub(r"[*` \t]", "", answer or "")
     plain = re.sub(r"([A-Za-z_]\w*)\([^()\n]*\)", r"\1", plain)  # 工具调用的参数里有逗号,会把一句话切断
     above = ""  # 上一行:标题和"状态:已提交"可能分行写
@@ -54,6 +57,12 @@ def _claims_in(sentence: str, above: str) -> bool:
     clauses = _CLAUSE.split(sentence)
     subject = above
     for index, clause in enumerate(clauses):
+        promise = _PROMISE.search(clause)
+        if (promise and not any(map(_CONDITION.search, clauses[:index] + [clause[:promise.start()]]))
+                and not _NOT_ASSERTED.search(clause[:promise.start()])
+                and not _OTHER_OBJECT.search(clause[promise.end():])
+                and not re.search(r"[?？吗]$", sentence) and not _retracted(clauses[index + 1:])):
+            return True
         for hit in _CLAIM.finditer(clause):
             before, after = clause[:hit.start()], clause[hit.end():]
             named = subject if _STATUS_LABEL.match(before) else before
