@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from agent import case_review, investigation_worker, investigations
+from agent.run_ledger import AmbiguousExternalCall
 from agent.tenancy import authenticate
 
 
@@ -231,6 +232,23 @@ class InvestigationQueueTests(unittest.TestCase):
         offered = [{t["function"]["name"] for t in r["tools"]} for r in requests[:3]]
         self.assertEqual(offered[0], {"feature_stats", "get_event_evidence"})
         self.assertNotIn("customer-77", "".join(text))
+
+    def test_retry_keeps_the_mode_of_an_unfinished_model_call(self):
+        def killed(_):
+            raise KeyboardInterrupt
+        for first, second in (("3", "1"), ("1", "3")):
+            with self.subTest(first=first):
+                self.setUp()
+                with self.assertRaises(KeyboardInterrupt):
+                    self.investigate([killed], FK_INVESTIGATION_AGENTS=first)
+                task_id = self.db().execute("SELECT task_id FROM investigation_tasks").fetchone()[0]
+                client = mock.Mock()
+                client.with_options.return_value = client
+                with mock.patch.dict(os.environ, {"DEEPSEEK_API_KEY": "test", "FK_INVESTIGATION_AGENTS": second}), \
+                        mock.patch("agent.llm.make_client", return_value=client), \
+                        self.assertRaises(AmbiguousExternalCall):
+                    investigations.run_task(task_id, self.worker)
+                client.chat.completions.create.assert_not_called()
 
     def test_synthesis_cannot_call_tools(self):
         replies = [self.report("a"), self.report("b"), ("feature_stats", {}), self.report("FINAL")]

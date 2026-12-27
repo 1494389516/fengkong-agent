@@ -25,7 +25,12 @@ ROLES = {
 }
 
 
-def enabled():
+def enabled(ledger):
+    # A retry keeps the mode it started with, or it would skip that mode's unfinished model call.
+    started = ledger.db.execute("SELECT node_id FROM run_steps WHERE task_id=? AND kind='llm' LIMIT 1",
+                                (ledger.task_id,)).fetchone()
+    if started:
+        return started[0].split(':')[0] in ROLES
     value = os.environ.get('FK_INVESTIGATION_AGENTS', '1')
     if value not in ('1', '3'):
         raise ValueError('FK_INVESTIGATION_AGENTS must be 1 or 3')

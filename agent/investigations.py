@@ -371,7 +371,7 @@ def run_task(task_id, context, *, agent_factory=None, current_only=False):
                            json.dumps(prefetched, ensure_ascii=False, allow_nan=False))
                 from . import investigation_team
                 drafts = []
-                if investigation_team.enabled():
+                if investigation_team.enabled(ledger):
                     summary, drafts = investigation_team.investigate(agent, agent_factory, prompt, scope)
                 else:
                     summary = agent.ask(prompt, scope=scope)
