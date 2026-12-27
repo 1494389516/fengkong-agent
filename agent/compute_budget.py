@@ -17,6 +17,7 @@ from .compute_admission import DEFAULT_CONTRACT, validate_contract
 EXTERNAL_BUDGET_ENV = 'FK_ENGINE_EXTERNAL_BUDGET_MS'
 DEFAULT_EXTERNAL_BUDGET_MS = 1000.0
 MAX_EXTERNAL_BUDGET_MS = 5000.0
+REPLAY_LOAD_SECONDS = 60.0
 
 _current = contextvars.ContextVar('feature_compute_budget', default=None)
 _slots = threading.BoundedSemaphore(16)
@@ -119,12 +120,12 @@ def feature_budget(contract=None):
 def replay_input(contract=None):
     """Load the shared history of a whole replay under one decision's input limits.
 
-    The deadline bounds one decision, so it does not apply to this one-off load.
+    One decision's deadline does not fit this one-off load; it gets its own.
     """
     nested = current_budget() is not None
     with feature_budget(contract) as budget:
         if not nested:
-            budget.deadline = math.inf
+            budget.deadline = budget.now() + REPLAY_LOAD_SECONDS
         yield budget
 
 
