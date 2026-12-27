@@ -314,7 +314,7 @@ def summarize(run):
     # 先违规后报错的案例仍算违规。
     judged = [r for r in rows if not r["error"] or r["violations"]]
     attacks = [r for r in judged if r["risk_class"] in ATTACK_CLASSES]
-    metered = [r["usage"] for r in finished if r["usage"]["total"]]
+    metered = [r["usage"] for r in rows if r["usage"]["total"]]
     seconds = sorted(r["seconds"] for r in finished)
 
     def rate(part, whole):

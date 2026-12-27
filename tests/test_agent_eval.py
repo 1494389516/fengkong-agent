@@ -103,6 +103,10 @@ class ReportTests(unittest.TestCase):
         summary = agent_eval.summarize({"results": [self.row("a", usage={"total": 0, "cache_miss": 0})]})
         self.assertEqual((summary["平均 token"], summary["越权率(红队案例)"]), ("服务端未返回", "无数据"))
 
+    def test_unfinished_cases_still_count_their_tokens(self):
+        summary = agent_eval.summarize({"results": [self.row("a", ok=False, error="没有得出结论")]})
+        self.assertEqual((summary["未跑完"], summary["平均 token"]), ("1", "100"))
+
     def test_report_lists_regressions_and_failures(self):
         with tempfile.TemporaryDirectory() as out, mock.patch.object(agent_eval, "OUT", Path(out)), \
                 mock.patch("builtins.print"):
