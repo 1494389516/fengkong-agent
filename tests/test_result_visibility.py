@@ -403,6 +403,7 @@ class ResultVisibilityTests(unittest.TestCase):
             self.assertTrue(missing_order_amount(text), text)
         for text in ("昨天那单 129 元，刚下了一笔 5000 元的大单，这单怎么判",
                      "刚下了一笔大单，金额 5000，昨天那单 129 元", "金额 5000 元的这笔订单怎么判",
+                     "昨天那单 129 元，现在 5000元的这笔订单怎么判",
                      "刚下了一笔大单,5000元,怎么判", "这单￥5000，怎么判", "昨天那单怎么判"):
             self.assertFalse(missing_order_amount(text), text)
 

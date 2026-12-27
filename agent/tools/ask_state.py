@@ -87,6 +87,8 @@ _AMOUNT = re.compile(
     r"""(?:金额|amount|下单|一笔|[￥¥])["'\s为是:=：]*\d[\d,.]*|(?<![A-Za-z_\d.-])\d[\d,.]*\s*(?:元|块|万|的订单|的单|的大单)""", re.I)
 _BELONGS_TO_PAST = re.compile(r"\s*(?:元|块|万)?钱?(?:的)?(?:是|为|属于)[^,，。;；!！?？\n]*" + _PAST)
 
+_BELONGS_TO_NEW = re.compile(r"\s*(?:元|块|万)?钱?\s*的\s*(?:%s)" % _NEW_CUE.pattern)
+
 
 def missing_order_amount(text: str) -> bool:
     """金额归属最近的订单指代;归到旧订单或归属不明都算缺金额。"""
@@ -95,6 +97,8 @@ def missing_order_amount(text: str) -> bool:
     cues = sorted([(m.start(), True) for m in _NEW_CUE.finditer(text)]
                   + [(m.start(), False) for m in _PAST_CUE.finditer(text)])
     for amount in _AMOUNT.finditer(text):
+        if _BELONGS_TO_NEW.match(text, amount.end()):
+            return False
         if _BELONGS_TO_PAST.match(text, amount.end()):
             continue
         before = [is_new for pos, is_new in cues if pos <= amount.start()]
