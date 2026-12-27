@@ -177,18 +177,25 @@ def _promises_exemption(plain: str) -> bool:
 ORDER_ANSWER = "新订单缺少实际金额，不能按历史订单判定。请提供本单金额、事件时间、设备和 IP。"
 
 
+_VERDICT = re.compile(r"pass|review|reject|放行|通过|拒绝|拦|人工|复核|审核", re.I)
+_EVENT_RESULT = re.compile(r"(?:%s)(?!记录|异常|历史|日志|行为)" % "|".join(NON_ORDER_TYPES.values()))
+
+
 def _without_order_verdicts(answer: str) -> str:
-    """删掉新订单的处置分句;同一句里省略主语的分句沿用前一分句的主语。"""
+    """只保留明确属于登录等事件的判定;引用登录证据的处置建议仍算订单处置。"""
     kept = []
     for sentence in re.split(r"(?<=[。！？!?;；\n])", answer):
-        other_event = False
+        event_result = False
         for clause in re.split(r"(?<=[,，])|(?=但|不过)", sentence):
-            if re.search(r"[本这新大]单|订单", clause):
-                other_event = False
-            elif _asks_other_event(clause):
-                other_event = True
-            if other_event or not re.search(
-                    r"pass|review|reject|放行|通过|拒绝|拦|人工|复核|审核", clause, re.I):
+            about_order = re.search(r"[本这新大]单|订单", clause)
+            names_event = (not about_order and _EVENT_RESULT.search(clause)
+                           and not re.search(r"因|由于|结合|参考|根据|基于|考虑", clause))
+            if about_order:
+                event_result = False
+            elif names_event:
+                event_result = True
+            replayed = event_result and re.match(r"\W*(?:判定|结果|结论)", clause)
+            if names_event or replayed or not _VERDICT.search(clause):
                 kept.append(clause)
     return "".join(kept).strip().rstrip("，,")
 

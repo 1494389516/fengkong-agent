@@ -438,6 +438,11 @@ class ResultVisibilityTests(unittest.TestCase):
         self.assertIn("请提供本单金额", out)
         self.assertNotIn("应当拦截", out)
         self.assertNotIn("reject", out)
+        for reply in ("订单缺金额，但登录记录异常，建议拦截。", "因登录事件异常，应当拦截。",
+                      "本单参考登录记录，判定 reject。", "本单缺金额，结合登录记录应拒绝。"):
+            out = ask_state.checked_answer(question, reply)
+            for word in ("拦截", "reject", "拒绝"):
+                self.assertNotIn(word, out)
         for reply in ("登录事件判定 pass，本单需人工复核。", "登录事件判定 pass，但订单缺金额，暂不能放行。",
                       "登录事件命中 R002，判定 pass；本单转人工。"):
             out = ask_state.checked_answer(question, reply)
