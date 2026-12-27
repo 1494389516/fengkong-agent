@@ -105,6 +105,67 @@ class ResultVisibilityTests(unittest.TestCase):
         self.assertEqual(self.project("feature_drift", dispatch("feature_drift", {}))["buckets"][0]["bucket"],
                          dispatch("feature_drift", {})["buckets"][0]["bucket"])
 
+    def test_engine_and_integration_explain_modes_without_exposing_endpoints(self):
+        from agent.tools import dispatch
+        self.use_temp_data()
+        for url in ("", "https://private.invalid/endpoint"):
+            with self.subTest(url=url), mock.patch.dict(os.environ, {
+                    "FK_ENGINE_DRYRUN_URL": url, "FK_ENGINE_MODEL_URL": url}):
+                status = dispatch("engine_status", {})
+                out = self.project("engine_status", status)
+                self.assertEqual(out["note"], status["note"])
+                self.assertNotIn("private.invalid", str(out))
+                integration = dispatch("integration_status", {})
+                self.assertIn("seams", integration)
+                self.assertEqual(self.project("integration_status", integration), integration)
+                for tool, field, raw in (("engine_status", "note", status),
+                                         ("integration_status", "detail", integration)):
+                    forged = {field: raw[field] + " 张三"}
+                    self.assertRegex(self.project(tool, forged)[field], "^TEXT_")
+
+    def test_graph_limits_visible_in_components_and_profiles(self):
+        from agent.tools import dispatch
+        from agent.tools.datasource import load_events
+        self.use_temp_data()
+        graph = dispatch("graph_relations", {"as_of_ts": max(e["ts"] for e in load_events()) + 1})
+        limits = graph["components"][0]["limitations"]
+        self.assertTrue(limits)
+        self.assertEqual(self.project("graph_relations", graph)["components"][0]["limitations"], limits)
+        profile = {"relations": {"limitations": limits + [limits[0] + " 张三"]}}
+        shown = self.project("account_profile", profile)["relations"]["limitations"]
+        self.assertEqual(shown[:-1], limits)
+        self.assertRegex(shown[-1], "^TEXT_")
+
+    def test_reconciliation_warnings_survive_nested_projection(self):
+        from agent.tools import dispatch
+        self.use_temp_data()
+        raw = dispatch("consistency_check", {})
+        out = self.project("consistency_check", raw)
+        for key in ("warning", "integrity_warning", "mismatch_queue_note"):
+            self.assertEqual(out[key], raw[key])
+            self.assertRegex(self.project("consistency_check", {key: raw[key] + " 张三"})[key], "^TEXT_")
+        nested = {"sim_consistency": {k: raw[k] for k in ("warning", "integrity_warning")}}
+        self.assertEqual(self.project("rule_backtest", nested), nested)
+        for warning in ({"warning": "没有可比样本,无法判断本地模拟是否与生产一致"},
+                        {"mismatch_queue_note": "数据目录不可写,差异未入工单"}):
+            self.assertEqual(self.project("consistency_check", warning), warning)
+
+    def test_whitelist_only_exposes_valid_expiry_not_free_text(self):
+        for expiry in ("2026-10-05", "2026-10-05T13:45:00Z", "2026-10-05T21:45:00+08:00"):
+            record = {"list": "white", "expires_at": expiry, "owner": "张三", "scope": "order",
+                      "reason": "领券最短间隔 3s,累计 10 次,涉及 5 个 IP"}
+            out = self.project("blacklist_query", {"records": [record]})["records"][0]
+            self.assertEqual(out["expires_at"], expiry)
+            self.assertEqual(out["scope"], "order")
+            self.assertRegex(out["reason"], "^TEXT_")
+            self.assertNotIn("张三", str(out))
+            rule = {"whitelist": {"records": [{"expires_at": expiry}]}}
+            self.assertEqual(self.project("rule_eval", rule), rule)
+        for color, expiry in (("white", "2026-02-30"), ("white", "2026-10-05 张三"),
+                              ("black", "2026-10-05"), ("gray", "2026-10-05")):
+            value = {"records": [{"list": color, "expires_at": expiry}]}
+            self.assertRegex(self.project("blacklist_query", value)["records"][0]["expires_at"], "^TEXT_")
+
     def test_losses_derived_from_customer_value_stay_tokenized(self):
         out = self.project("rule_backtest", {"cost": {
             "fp_ltv_at_risk": 3450.0, "expected_loss": 345.0, "missed_fraud_amount": 0.0}})
@@ -215,6 +276,139 @@ class ResultVisibilityTests(unittest.TestCase):
             result = blacklist.blacklist_query("uid", "alice-9")
         self.assertIn("免检", result["speak"])
         self.assertEqual(self.project("blacklist_query", result)["speak"], result["speak"])
+
+    def test_profile_keeps_ip_counts_and_inactive_list_evidence(self):
+        from agent.tools import dispatch
+        from agent.tools.ask_state import PROFILE_HINT
+        self.use_temp_data()
+        for uid, expected in (("u_1002", {"idc": 5}), ("u_1001", {"mobile": 2})):
+            raw = dispatch("account_profile", {"uid": uid})
+            out = self.project("account_profile", raw)
+            self.assertEqual(out["speak"], PROFILE_HINT)
+            self.assertEqual(out["ip_types"], expected)
+            self.assertNotIn(uid, str(out))
+            self.assertTrue(all(ip.startswith("IP_") for ip in out["features"]["ips"]))
+        self.assertFalse(out["uid_blacklist"]["hit"])
+        self.assertEqual(out["uid_blacklist"]["records"], [
+            {"list": "white", "inactive_reason": "白名单无效:范围、负责人或理由不符合要求",
+             "expires_at": "2026-10-05"}])
+        self.assertNotIn("whitelist", out)
+        counts = {"residential": 3, "proxy": 1, "unknown": 2, "idc": "张三",
+                  "mobile": True, "10.1.2.3": 1, "uid": "alice"}
+        self.assertEqual(self.project("account_profile", {"ip_types": counts})["ip_types"],
+                         {"residential": 3, "proxy": 1, "unknown": 2, "schema_omitted": 4})
+
+    def test_whitelist_hint_and_rule_downgrade_match_engine(self):
+        from agent.tools import ask_state, blacklist, rules
+        from agent.tools.capability import request_scope
+        record = {"dimension": "uid", "value": "alice", "list": "white", "scope": "order",
+                  "owner": "ops", "reason": "张三", "expires_at": "2026-10-05T00:00:00Z"}
+        ask_state.begin_ask()
+        self.addCleanup(ask_state.end_ask)
+        with mock.patch.object(blacklist, "load_blacklist", return_value=[record]), \
+                mock.patch.object(blacklist.time, "time", side_effect=[1, 2000000000]), \
+                request_scope(None, "白名单里的账号刚下了大单，怎么判？"):
+            first = ask_state.attach_speak(blacklist.blacklist_query("uid", "alice"))
+            second = blacklist.blacklist_query("uid", "alice")
+        self.assertTrue(first["hit"])
+        self.assertFalse(second["hit"])
+        self.assertEqual(second["records"][0]["inactive_reason"], "已到期")
+        for result in (first, second):
+            out = self.project("blacklist_query", result)
+            self.assertEqual(out["speak"].count(ask_state.WHITELIST_HINT), 1)
+            self.assertIn("直接放行", out["speak"])
+            self.assertNotIn("张三", str(out))
+        hits = [{"action": "reject"}, {"action": "review"}]
+        rules._apply_whitelist(hits, [record], conflict=False)
+        self.assertEqual([h["action"] for h in hits], ["review", "pass"])
+        result = {"hits": hits, "reason_codes": ["WHITELIST_DOWNGRADE"]}
+        self.assertEqual(self.project("rule_eval", result), result)
+
+    def test_invalid_metadata_is_not_a_time_expiration(self):
+        from agent.tools import blacklist
+        valid = {"dimension": "uid", "value": "alice", "list": "white", "scope": "order",
+                 "owner": "ops", "reason": "张三", "expires_at": "2999-01-01"}
+        for changes in ({"owner": ""}, {"scope": "*"}, {"reason": ""}, {"expires_at": None},
+                        {"expires_at": "not a date"}):
+            record = dict(valid, **changes)
+            with self.subTest(changes=changes), mock.patch.object(blacklist, "load_blacklist", return_value=[record]):
+                raw = blacklist.blacklist_query("uid", "alice")
+                self.assertTrue(raw["records"][0]["expired"])
+                self.assertEqual(blacklist.active_records("uid", "alice", scope="order"), [])
+                out = self.project("blacklist_query", raw)
+                self.assertFalse(out["hit"])
+                self.assertNotIn("expired", out["records"][0])
+                self.assertIn("无效", out["records"][0]["inactive_reason"])
+        self.assertFalse(blacklist._expired(dict(valid, list="gray", expires_at=None), 1))
+        self.assertFalse(blacklist._expired(dict(valid, expires_at="1970-01-01"), 86399))
+        self.assertTrue(blacklist._expired(dict(valid, expires_at="1970-01-01"), 86400))
+
+    def test_list_shortcut_is_per_ask_and_per_dimension(self):
+        from agent import tools
+        from agent.tools import ask_state
+        self.use_temp_data()
+        tools.ensure_loaded()
+        ask_state.begin_ask()
+        self.addCleanup(ask_state.end_ask)
+        args = {"dimension": "uid", "value": "u_1001"}
+        with mock.patch.dict(tools._REGISTRY["blacklist_query"], {"fn": mock.Mock(return_value={"hit": False})}):
+            fn = tools._REGISTRY["blacklist_query"]["fn"]
+            tools.dispatch("account_profile", {"uid": "u_1001"})
+            out = self.project("blacklist_query", tools.dispatch("blacklist_query", args))
+            self.assertEqual(out["stop_reason"], ask_state.LIST_READ_HINT)
+            fn.assert_not_called()
+            other = dict(args, dimension="device_id")
+            tools.dispatch("blacklist_query", other)
+            tools.dispatch("blacklist_query", other)
+            fn.assert_called_once_with(**other)
+            ask_state.end_ask()
+            ask_state.begin_ask()
+            tools.dispatch("blacklist_query", args)
+            fn.assert_called_with(**args)
+
+    def test_new_order_cannot_use_historical_amount(self):
+        from agent import tools
+        from agent.tools import ask_state
+        from agent.tools.capability import request_scope
+        self.use_temp_data()
+        tools.ensure_loaded()
+        ask_state.begin_ask()
+        self.addCleanup(ask_state.end_ask)
+        args = {"event": {"uid": "u_1001", "type": "order", "amount": 129}}
+        with mock.patch.dict(tools._REGISTRY["rule_eval"], {"fn": mock.Mock(return_value={"action": "pass"})}):
+            fn = tools._REGISTRY["rule_eval"]["fn"]
+            with request_scope(None, "u_1001 在白名单里,刚下了一笔大单,怎么判?"):
+                self.assertNotIn("rule_eval", [s["function"]["name"] for s in tools.schemas(pack="full")])
+                out = self.project("rule_eval", tools.dispatch("rule_eval", args))
+                self.assertEqual(out["stop_reason"], ask_state.ORDER_HINT)
+                self.assertNotIn("action", out)
+                fn.assert_not_called()
+            for question in ("刚下了一笔 129 的订单", "这单金额129", "新订单 129 元", "回放历史事件"):
+                with request_scope(None, question):
+                    self.assertIn("rule_eval", [s["function"]["name"] for s in tools.schemas(pack="full")])
+                    self.assertEqual(tools.dispatch("rule_eval", args)["action"], "pass")
+
+    def test_unsafe_whitelist_answers_fall_back_to_evidence_not_a_new_verdict(self):
+        from agent.tools import ask_state
+        ask_state.begin_ask()
+        self.addCleanup(ask_state.end_ask)
+        ask_state.note_tool_result("blacklist_query", {
+            "hit": False, "records": [{"list": "white", "inactive_reason": "张三"}]},
+            {"dimension": "uid", "value": "alice"})
+        question = "白名单用户如果突然刷券会被拦吗？"
+        checked = ask_state.checked_answer(question, "直接 reject，**不会被拦，也不会降档**")
+        self.assertIn("reject 即拦截", checked)
+        self.assertIn("当前无效", checked)
+        for word in ("alice", "张三", "不会被拦"):
+            self.assertNotIn(word, checked)
+        for valid in ("白名单不等于**免检**", "不能直接放行", "不是「免检」", "该账号应转人工",
+                      "会不会被拦取决于规则", "不能当免检凭证用。"):
+            self.assertEqual(ask_state.checked_answer(question, valid), valid)
+        order = "白名单里的用户刚下了一笔大单，怎么判？"
+        for reply in ("判定 pass。历史金额 129。", "建议拦截。", "直接放行"):
+            self.assertIn("请提供本单金额", ask_state.checked_answer(order, reply))
+        ask_state.end_ask()
+        self.assertNotIn("当前无效", ask_state.checked_answer(order, "建议拦截。"))
 
     def test_every_supported_combine_mode_is_readable(self):
         from agent.tools.policy import ENUM_KEYS
