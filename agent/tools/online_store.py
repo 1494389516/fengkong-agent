@@ -3,7 +3,9 @@
 PostgreSQL and the local SQLite adapter preserve the same atomic business
 boundary. Read/check/write decision transactions serialize within a namespace.
 """
-from ..storage import postgres, begin_write, local_schema, table_names, order_column, json_text
+from ..storage import (postgres, begin_write, local_schema, table_names, order_column, json_text,
+                       namespace)
+from ..storage.write_queue import QueuedConnection, share_export
 import hashlib
 import json
 import os
@@ -47,8 +49,8 @@ def connect(*, _migration=False):
             raise RuntimeError("legacy idempotency migration required before online activation")
     path = data_dir() / "online.sqlite3"
     path.parent.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(path, timeout=10)
-    resolved = str(path.resolve())
+    db = sqlite3.connect(path, timeout=10, factory=QueuedConnection)
+    resolved = db.queue_key = str(path.resolve())
     inode = path.stat().st_ino if path.exists() else None
     cache_key = (resolved, inode) if inode is not None else None
     need_init = True
@@ -259,7 +261,16 @@ def _append_projection_batch(path, items):
 
 
 def export_outbox(log_path):
-    """Idempotent local JSONL projection, retried after failures and replays."""
+    """Idempotent local JSONL projection, retried after failures and replays.
+
+    Returns after every decision committed before the call is durably exported;
+    concurrent callers may share one export.
+    """
+    key = json.dumps([str(log_path), str(data_dir()), namespace() if postgres() else None])
+    share_export(key, lambda: _export_pending(log_path))
+
+
+def _export_pending(log_path):
     db = connect()
     try:
         rows = db.execute("SELECT decision_id,body FROM outbox WHERE exported=0 ORDER BY " +
@@ -278,6 +289,8 @@ def export_outbox(log_path):
             exported_ids.append((decision_id,))
         _append_projection_batch(log_path, log_items)
         _append_projection_batch(data_dir() / "decision_lineage.jsonl", lineage_items)
+        # Exports are merged, so at most one per process skips ahead of waiting decisions.
+        begin_write(db, serialized=False, next_turn=True)
         db.executemany("UPDATE outbox SET exported=1 WHERE decision_id=?", exported_ids)
         db.commit()
     finally:

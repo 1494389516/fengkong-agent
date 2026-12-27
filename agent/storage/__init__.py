@@ -13,6 +13,8 @@ import re
 import sqlite3
 import threading
 
+from .write_queue import QueuedConnection
+
 KINDS = ('online', 'agent', 'graph', 'features', 'knowledge')
 SCHEMA_VERSION = 1
 _projection_fence = ContextVar('graph_projection_fence', default=None)
@@ -190,9 +192,12 @@ def connect(kind, *, readonly=False):
     return PostgresConnection(kind, readonly=readonly)
 
 
-def begin_write(db, *, serialized=True):
+def begin_write(db, *, serialized=True, next_turn=False):
     if not postgres(db):
-        db.execute('BEGIN IMMEDIATE')
+        if isinstance(db, QueuedConnection):
+            db.begin_write(next_turn=next_turn)
+        else:
+            db.execute('BEGIN IMMEDIATE')
         return
     if db.in_transaction:
         raise RuntimeError('write transaction already active')

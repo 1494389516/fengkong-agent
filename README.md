@@ -178,6 +178,14 @@ export FK_SERVE_TOKEN='replace-with-at-least-16-characters'
 python3 serve.py --port 8080
 ```
 
+使用 SQLite 且有并发请求时，建议在虚拟环境中安装 Rust 并发扩展（需要 Rust 工具链，Docker 镜像已内置）：
+
+```bash
+pip install ./native
+```
+
+同一进程内的写请求会按到达顺序排队，并发请求共用一次审计日志落盘。未安装时服务照常运行，但高并发下部分请求会长时间抢不到写锁。
+
 ## 决策服务接口
 
 | 接口 | 用途 |
@@ -227,6 +235,7 @@ python3 serve.py --port 8080
 | `agent/rag/` | 风控知识检索 |
 | `agent/storage/` | 数据库表结构与迁移 |
 | `agent/web/` | 案件复核页面 |
+| `native/` | Rust 并发扩展：写入排队与审计日志合并导出 |
 | `data/` | 样本数据、阈值和数据生成器 |
 | `knowledge/` | 检索用的风控知识条目 |
 | `deploy/` | Docker Compose、PostgreSQL 和配置示例 |
