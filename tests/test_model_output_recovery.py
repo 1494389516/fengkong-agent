@@ -223,6 +223,32 @@ class ModelOutputRecoveryTests(unittest.TestCase):
                     self.assertIn(previous, convo)
                     self.assertTrue(convo.endswith("最新结论"))
 
+    def test_second_summary_drops_old_dialogue_to_leave_room_for_the_answer(self):
+        agent = self.ask(text("好"))[3]
+        previous = "【历史摘要】\n" + "要" * 900 + "关键账号"
+        agent.messages[1:] = [{"role": "assistant", "content": previous}] + [
+            {"role": "assistant", "content": "结论%02d " % i + "论" * 490} for i in range(20)] + [
+            {"role": "user", "content": "继续"}]
+        cut, wanted = len(agent.messages) - 1, agent.max_response_tokens
+        sent = []
+
+        def create(**request):
+            sent.append(request["messages"][1]["content"])
+            used = agent._case_request_limit(request["messages"], [], 1)[0]
+            return SimpleNamespace(choices=[SimpleNamespace(message=text("结" * 1400))], usage=SimpleNamespace(
+                prompt_tokens=used, completion_tokens=1024, total_tokens=used + 1024))
+
+        agent.client.chat.completions.create = create
+        tools = core.tools.schemas(pack=agent._effective_pack())
+        following = agent._case_request_limit([agent.messages[0], agent.messages[cut]], tools, wanted)[0]
+        agent.case_token_budget = agent._case_tokens + following + wanted + 3 * 1024 + 4000
+        self.assertTrue(agent._checkpoint_now())
+        self.assertIn(previous, sent[0])
+        self.assertIn("结论19", sent[0])
+        self.assertNotIn("结论00", sent[0])
+        after = agent.messages + [{"role": "user", "content": core._LAST_CALL_HINT}]
+        self.assertEqual(agent._case_request_limit(after, tools, wanted)[1], wanted)
+
     def summary_input(self, answers=("结论",) * 4, **limits):
         """四轮各查一次工具,前两轮的结果先被裁掉,再压缩历史;返回摘要输入。"""
         agent = self.ask(text("好"))[3]

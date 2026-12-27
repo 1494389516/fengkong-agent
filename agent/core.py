@@ -367,6 +367,12 @@ class Agent:
                 if not self._summary_affordable("\n".join(restored), cut, max_summary):
                     break
                 lines = restored
+        if has_previous:  # 完整旧摘要多占的案例预算由最早的对话让出,给当前轮留足作答空间
+            for start in range(1, len(lines) + 1):
+                kept = [lines[0], *lines[start:]]
+                if self._summary_affordable("\n".join(kept), cut, max_summary):
+                    lines = kept
+                    break
         head = (lines.pop(0) + "\n")[:SUMMARY_INPUT_CHARS] if has_previous else ""
         convo = "\n".join(lines)
         convo = convo[max(0, len(head) + len(convo) - SUMMARY_INPUT_CHARS):]
