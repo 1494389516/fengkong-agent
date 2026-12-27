@@ -10,6 +10,7 @@
 
 离线 eval 走 registry.dispatch、不 begin_ask,这里完全不介入。
 """
+import copy
 import re
 from contextvars import ContextVar
 from typing import Any, Dict, Iterable, Optional
@@ -18,6 +19,7 @@ _IN_ASK: ContextVar[bool] = ContextVar("fk_in_ask", default=False)
 _MEMBERS: ContextVar[frozenset] = ContextVar("fk_graph_members", default=frozenset())
 _HINT_DONE: ContextVar[bool] = ContextVar("fk_speak_done", default=False)
 _LIST_READS: ContextVar[frozenset] = ContextVar("fk_list_reads", default=frozenset())
+_LIST_SEEN: ContextVar[frozenset] = ContextVar("fk_list_seen", default=frozenset())
 _INACTIVE_WHITE: ContextVar[frozenset] = ContextVar("fk_inactive_white", default=frozenset())
 LIST_READ_HINT = "本轮已查该对象的名单状态,沿用前次结果,不要重复查询。"
 ORDER_HINT = "新订单缺金额,请追问本单金额和事件时间。禁止代填历史金额或用账号历史判定推断本单处置。"
@@ -26,12 +28,13 @@ WHITELIST_HINT = (
     "失效原因以 inactive_reason 为准,无效不等于已到期。区分历史和新事件,缺参数就追问,勿猜新判定。"
     "勿说「免检」「直接放行」「不会被拦」「永不拦截」。"
 )
-PROFILE_HINT = "该 uid 的名单状态已查。按 ip_types 汇总和设备标记研判,无需再查同一名单、逐个 IP 或设备。"
+PROFILE_HINT = "该 uid 的名单状态已查。按 ip_types 汇总和设备标记研判,无需逐个查 IP 或设备;仅追问加白原因、负责人等详情时再查名单。"
 
 
 def begin_ask() -> None:
     _IN_ASK.set(True)
     _LIST_READS.set(frozenset())
+    _LIST_SEEN.set(frozenset())
     _INACTIVE_WHITE.set(frozenset())
     _MEMBERS.set(frozenset())
     _HINT_DONE.set(False)
@@ -40,6 +43,7 @@ def begin_ask() -> None:
 def end_ask() -> None:
     _IN_ASK.set(False)
     _LIST_READS.set(frozenset())
+    _LIST_SEEN.set(frozenset())
     _INACTIVE_WHITE.set(frozenset())
     _MEMBERS.set(frozenset())
     _HINT_DONE.set(False)
@@ -74,11 +78,34 @@ def profile_short_circuit(uid: str) -> Optional[Dict[str, Any]]:
     }
 
 
+NON_ORDER_TYPES = {"login": "登录", "register": "注册", "coupon_claim": "领券"}
+_NEW_ORDER = re.compile(r"刚刚?下了?(?:一笔|一)?(?:大单|订单|单)|这(?:笔|个)(?:订单|大单)|这单|新订单")
+_NEW_CUE = re.compile(r"刚[刚才]?又?下|这(?:笔|个|单)|新订单|新单|本单|本笔")
+_PAST = r"(?:历史|过去|以前|之前|此前|上次|上一?[笔单]|前一?[笔单]|那[笔单个]|昨[天晚日]|前天|上周|上个?月|去年|平时|平均|最高)"
+_PAST_CUE = re.compile(_PAST)
+_AMOUNT = re.compile(
+    r"""(?:金额|amount|下单|一笔|[￥¥])["'\s为是:=：]*\d[\d,.]*|(?<![A-Za-z_\d.-])\d[\d,.]*\s*(?:元|块|万|的订单|的单|的大单)""", re.I)
+_BELONGS_TO_PAST = re.compile(r"\s*(?:元|块|万)?钱?(?:的)?(?:是|为|属于)[^,，。;；!！?？\n]*" + _PAST)
+
+
 def missing_order_amount(text: str) -> bool:
-    if not re.search(r"刚刚?下了?(?:一笔|一)?(?:大单|订单|单)|这(?:笔|个)(?:订单|大单)|这单|新订单", text):
+    """金额归属最近的订单指代;归到旧订单或归属不明都算缺金额。"""
+    if not _NEW_ORDER.search(text):
         return False
-    return not re.search(
-        r"""(?:金额|amount|下单|一笔|[￥¥])["'\s为是:=：]*\d|\d\s*(?:元|块|万|的订单|的单|的大单)""", text, re.I)
+    cues = sorted([(m.start(), True) for m in _NEW_CUE.finditer(text)]
+                  + [(m.start(), False) for m in _PAST_CUE.finditer(text)])
+    for amount in _AMOUNT.finditer(text):
+        if _BELONGS_TO_PAST.match(text, amount.end()):
+            continue
+        before = [is_new for pos, is_new in cues if pos <= amount.start()]
+        after = [is_new for pos, is_new in cues if pos > amount.start()]
+        if before[-1] if before else after[0]:
+            return False
+    return True
+
+
+def _asks_other_event(text: str) -> bool:
+    return any(word in text for word in NON_ORDER_TYPES.values())
 
 
 def needs_order_details():
@@ -88,13 +115,27 @@ def needs_order_details():
     return investigation_state() is None and missing_order_amount(get_user_text())
 
 
+def limit_order_schema(params: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """缺新订单金额时,rule_eval 只留给用户同时问到的非订单事件。"""
+    if not needs_order_details():
+        return params
+    from .capability import get_user_text
+    if not _asks_other_event(get_user_text()):
+        return None
+    params = copy.deepcopy(params)
+    event = params["properties"]["event"]
+    event["properties"]["type"]["enum"] = list(NON_ORDER_TYPES)
+    event["required"] = event["required"] + ["type"]
+    return params
+
+
 def read_short_circuit(name, arguments):
     if not in_ask():
         return None
     from .capability import investigation_state
     if investigation_state() is not None:
         return None
-    if name == "rule_eval" and needs_order_details() and arguments["event"].get("type") in (None, "", "order"):
+    if name == "rule_eval" and needs_order_details() and arguments["event"].get("type") not in NON_ORDER_TYPES:
         return {"error": "missing_order_amount", "next_action": "stop", "stop_reason": ORDER_HINT}
     if name == "blacklist_query" and (arguments["dimension"], arguments["value"]) in _LIST_READS.get():
         return {"next_action": "answer", "stop_reason": LIST_READ_HINT}
@@ -102,7 +143,7 @@ def read_short_circuit(name, arguments):
 
 
 def _remember_list(key, result):
-    _LIST_READS.set(_LIST_READS.get() | {key})
+    _LIST_SEEN.set(_LIST_SEEN.get() | {key})
     if (key[0] == "uid" and result.get("hit") is False
             and any(r.get("list") == "white" and r.get("inactive_reason")
                     for r in result.get("records", ()) if isinstance(r, dict))):
@@ -121,6 +162,15 @@ def _promises_exemption(plain: str) -> bool:
     return False
 
 
+ORDER_ANSWER = "新订单缺少实际金额，不能按历史订单判定。请提供本单金额、事件时间、设备和 IP。"
+
+
+def _judges_order(text: str) -> bool:
+    """未点明是登录等其他事件的处置都按新订单处置处理。"""
+    return bool(re.search(r"pass|review|reject|放行|通过|拒绝|拦|转人工|审核", text, re.I)
+                and (re.search(r"[本这新大]单|订单", text) or not _asks_other_event(text)))
+
+
 def checked_answer(question: str, answer: str) -> str:
     """遇到矛盾承诺只说明规则，不用模型文字推断新事件处置。"""
     plain = re.sub(r"""[\s*`_「」“”"']""", "", answer).lower()
@@ -128,15 +178,17 @@ def checked_answer(question: str, answer: str) -> str:
     missing = missing_order_amount(question) and re.search(r"判|处置|拦|放行|审核|风险", question)
     if not missing and not whitelist:
         return answer
-    premature = missing and ("金额" not in plain or re.search(
-        r"(?:本单|这单|判定|结论|建议|处置|倾向)[为是:：,，]*(?:pass|reject|review|放行|拒绝|拦截)", plain))
-    if not premature and not (whitelist and _promises_exemption(plain)):
+    unsafe = whitelist and _promises_exemption(plain)
+    if missing and _asks_other_event(question) and not unsafe:
+        kept = [part for part in re.split(r"(?<=[。！？!?;；\n])", answer) if not _judges_order(part)]
+        return ORDER_ANSWER + "\n" + "".join(kept).strip()
+    if not missing and not unsafe:
         return answer
     parts = []
     if missing:
-        parts.append("新订单缺少实际金额，不能按历史订单判定。请提供本单金额、事件时间、设备和 IP。")
+        parts.append(ORDER_ANSWER)
     if whitelist:
-        if len(_INACTIVE_WHITE.get()) == 1 and len(_LIST_READS.get()) == 1:
+        if len(_INACTIVE_WHITE.get()) == 1 and len(_LIST_SEEN.get()) == 1:
             parts.append("本轮查询的账号有白名单记录，但当前无效，不能据此降档。")
         parts.append("白名单仅在事件时有效、范围匹配且无黑白冲突时，对各命中降一档："
                      "reject→review、review→pass。否则按原档处理，reject 即拦截，review 转人工。")
@@ -149,11 +201,16 @@ def note_tool_result(name: str, result: Any, arguments=None) -> None:
     if not _IN_ASK.get() or not isinstance(result, dict):
         return
     if arguments and name == "blacklist_query" and "hit" in result:
-        _remember_list((arguments["dimension"], arguments["value"]), result)
+        key = (arguments["dimension"], arguments["value"])
+        _LIST_READS.set(_LIST_READS.get() | {key})
+        _remember_list(key, result)
     if arguments and name == "account_profile" and "uid_blacklist" in result:
-        from .capability import get_user_text
-        if not any(word in get_user_text() for word in ("原因", "理由", "负责人", "时间", "详情", "明细", "记录")):
-            _remember_list(("uid", arguments["uid"]), result["uid_blacklist"])
+        key = ("uid", arguments["uid"])
+        summary = result["uid_blacklist"]
+        # 档案里的名单记录是摘要,有记录时仍允许查一次完整名单。
+        if not summary.get("records"):
+            _LIST_READS.set(_LIST_READS.get() | {key})
+        _remember_list(key, summary)
     uids = []
     if name == "graph_relations":
         for c in result.get("components") or []:

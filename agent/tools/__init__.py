@@ -122,16 +122,18 @@ def schemas(*, strict: bool = False, pack: str = None) -> List[Dict[str, Any]]:
     allowed = _packs.tool_names(pack if pack is not None else _packs.current())
     out: List[Dict[str, Any]] = []
     from .capability import get_scope
-    from .ask_state import needs_order_details
+    from .ask_state import limit_order_schema
     scope = get_scope()
     for name, t in _REGISTRY.items():
-        if name == "rule_eval" and needs_order_details():
-            continue
         if scope is not None and not scope.permits(name):
             continue
         if name not in allowed:
             continue
         params = dict(t["parameters"])
+        if name == "rule_eval":
+            params = limit_order_schema(params)
+            if params is None:
+                continue
         if strict:
             params = _apply_strict_schema(params)
         fn: Dict[str, Any] = {
