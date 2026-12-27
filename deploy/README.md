@@ -134,7 +134,22 @@ Backup both stores before migration. Startup rejects an unmigrated legacy store.
 
 Start projection with `python -m agent.case_worker`. The output includes pending
 count and oldest pending age. A source outbox replacement/truncation fails closed.
-Run a task with `FK_INVESTIGATOR_TOKEN` supplied securely and:
+Process the queue continuously with the `investigation-worker` service. It needs
+`FK_INVESTIGATOR_TOKEN` and `DEEPSEEK_API_KEY` in the launcher environment, plus an
+`investigator-auth.json` registry, and it spends model tokens on every new case:
+
+```
+docker compose -f deploy/compose.yaml --profile investigate up -d investigation-worker
+```
+
+It runs only the current revision of each case, and requests one output token
+from the model before claiming one, so an outage leaves the queue untouched. Failed or
+abandoned attempts retry within the limits below. Exhausted retries, exhausted
+budgets and unfinished provider calls become `needs_human`: the workbench marks
+the case, and the reviewer decides from the evidence snapshot. Set the model in
+`config.yaml` before building the image.
+
+Run one named task with `FK_INVESTIGATOR_TOKEN` supplied securely and:
 
 ```
 python -m agent.investigation_worker --task-id TASK_ID

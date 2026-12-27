@@ -8,6 +8,9 @@ from .tenancy import data_context
 from .evidence_snapshot import digest
 from .investigations import _db
 
+# A handed-off task has no model conclusion; the reviewer decides from the evidence snapshot.
+REVIEWABLE = ('success', 'needs_human')
+
 
 def detail(context,task_id):
     context.require('cases.read')
@@ -49,7 +52,7 @@ def review(context,request):
                 'WHERE t.task_id=? AND c.tenant=? AND c.app=?',(request['task_id'],context.tenant,context.app)).fetchone()
             if not row:raise PermissionError('task outside authorized domain')
             snapshot=json.loads(row[0]);result=json.loads(row[1]) if row[1] else None;case=json.loads(row[3])
-            if row[2]!='success' or not isinstance(result,dict):raise ValueError('completed result required')
+            if row[2] not in REVIEWABLE or not isinstance(result,dict):raise ValueError('completed result required')
             if digest(result)!=request['result_digest']:raise ValueError('result changed')
             if snapshot.get('revision',1)!=case.get('current_revision',1):raise ValueError('new evidence requires review of current revision')
             investigator=result.get('investigator_principal')
@@ -106,8 +109,13 @@ def new_run(context,case_id,revision):
 def _investigators(db,case_id):
     # Review decisions are combined across inference runs. Independence must
     # therefore cover the case, not just the result selected in the workbench.
-    return {json.loads(raw).get('investigator_principal') for (raw,) in db.execute(
-        'SELECT result FROM investigation_tasks WHERE case_id=? AND result IS NOT NULL',(case_id,))}
+    # A task can also be retried by a different worker identity.
+    found=set()
+    for (raw,) in db.execute('SELECT result FROM investigation_tasks WHERE case_id=? AND result IS NOT NULL',(case_id,)):
+        result=json.loads(raw)
+        found.add(result.get('investigator_principal'))
+        found.update(result.get('investigator_principals',[]))
+    return found
 
 
 def _review_schema(db):
@@ -189,7 +197,7 @@ def arbitrate(context,request):
                            'WHERE t.task_id=? AND c.tenant=? AND c.app=?',(request['task_id'],context.tenant,context.app)).fetchone()
             if not row:raise PermissionError('task outside authorized domain')
             snapshot,result,case=json.loads(row[0]),json.loads(row[1] or 'null'),json.loads(row[3])
-            if row[2]!='success' or not isinstance(result,dict) or digest(result)!=request['result_digest']:raise ValueError('completed unchanged result required')
+            if row[2] not in REVIEWABLE or not isinstance(result,dict) or digest(result)!=request['result_digest']:raise ValueError('completed unchanged result required')
             if snapshot.get('revision',1)!=case.get('current_revision',1):raise ValueError('current revision required')
             state=_review_state(db,snapshot)
             if state['reviews_digest']!=request['reviews_digest']:raise ValueError('reviews changed')

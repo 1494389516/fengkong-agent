@@ -32,9 +32,10 @@ async function select(taskId) {
     $('detail').append(panel);
   }
   const current = (item.snapshot.revision || 1) === (item.case.current_revision || 1);
-  $('review').hidden = item.status !== 'success' || !current;
+  $('review').hidden = !['success', 'needs_human'].includes(item.status) || !current;
   $('arbitration').hidden = $('review').hidden || !item.review_state.disputed;
-  show(item.review_state.disputed ? '复核存在冲突：训练标签与策略导出已暂停，需独立仲裁。' : '已加载当前案件');
+  show(item.review_state.disputed ? '复核存在冲突：训练标签与策略导出已暂停，需独立仲裁。'
+    : item.status === 'needs_human' ? '自动调查未完成，没有模型结论：请直接依据证据快照复核。' : '已加载当前案件');
 }
 $('load').onclick = async () => {
   try {
@@ -42,7 +43,8 @@ $('load').onclick = async () => {
     $('cases').replaceChildren();
     for (const item of result.cases) {
       const button = document.createElement('button');
-      button.textContent = item.entity_ref + ' · 修订 ' + (item.current_revision || 1);
+      button.textContent = item.entity_ref + ' · 修订 ' + (item.current_revision || 1) +
+        (item.investigation_status === 'needs_human' ? ' · 待人工调查' : '');
       button.onclick = () => select(item.task_id).catch(e => show(e.message));
       $('cases').append(button);
     }
