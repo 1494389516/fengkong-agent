@@ -261,6 +261,32 @@ class ModelOutputRecoveryTests(unittest.TestCase):
         with mock.patch("agent.tools.capability.investigation_state", return_value=task):
             self.assertEqual(kept(over_context()), ["[", "[", "c"])
 
+    def test_compaction_leaves_room_for_the_last_call_hint(self):
+        hint = [{"role": "user", "content": core._LAST_CALL_HINT}]
+        for limit in ("case", "task"):
+            for reserved, expected in (([], ["[", "[", "c"]), (hint, ["[", "b", "c"])):
+                with self.subTest(limit=limit, hint_fits=bool(reserved)):
+                    agent = self.ask(text("好"))[3]
+                    head = agent.messages + [{"role": "assistant", "content": None, "tool_calls": []}]
+                    results = [{"role": "tool", "tool_call_id": "c", "content": c}
+                               for c in ("a" * 8000, "b" * 7000, "c" * 6000)]
+                    agent.messages = head + results
+                    agent.context_token_budget = agent._estimate_context_tokens() - 500
+                    fits = head + [{**results[0], "content": core.UNREAD_PLACEHOLDER}] + results[1:] + reserved
+                    tools = core.tools.schemas(pack=agent._effective_pack())
+                    room = agent.max_response_tokens
+                    task = None
+                    if limit == "case":
+                        agent.case_token_budget = (agent._case_tokens + room
+                                                   + agent._case_request_limit(fits, tools, 1)[0])
+                    else:
+                        task = {"tokens": 0, "snapshot": {"budget": {
+                            "max_tokens": agent._prompt_bound(fits, tools) + room}}}
+                    with mock.patch("agent.tools.capability.investigation_state", return_value=task), \
+                            mock.patch.object(Agent, "_is_last_affordable_call", return_value=True):
+                        agent._enforce_context_budget(allow_checkpoint=False)
+                    self.assertEqual([m["content"][0] for m in agent.messages if m["role"] == "tool"], expected)
+
     def test_unread_marker_never_replaces_a_shorter_result(self):
         agent = self.ask(text("好"))[3]
         agent.messages += [{"role": "assistant", "content": None, "tool_calls": []}]

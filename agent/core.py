@@ -404,7 +404,12 @@ class Agent:
         request_tools = tools.schemas(strict=getattr(self, "strict_mode", False), pack=self._effective_pack())
         wanted = getattr(self, "max_response_tokens", MAX_RESPONSE_TOKENS)
         try:
-            if self._case_request_limit(messages, request_tools, wanted)[1] < wanted:
+            estimate, max_output = self._case_request_limit(messages, request_tools, wanted)
+            if request_tools and self._is_last_affordable_call(estimate, wanted):
+                # 发送前还会附上作答提示,提示不能挤占输出。
+                messages.append({"role": "user", "content": _LAST_CALL_HINT})
+                max_output = self._case_request_limit(messages, request_tools, wanted)[1]
+            if max_output < wanted:
                 return False
         except PermissionError:
             return False
