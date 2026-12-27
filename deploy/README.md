@@ -149,6 +149,14 @@ budgets and unfinished provider calls become `needs_human`: the workbench marks
 the case, and the reviewer decides from the evidence snapshot. Set the model in
 `config.yaml` before building the image.
 
+`FK_INVESTIGATION_AGENTS=3` replaces the single investigator with three: evidence and
+counterevidence draft without seeing each other, then a synthesis agent without tools
+merges the drafts. They run one after another under the same tool, token and time limits,
+so expect more tokens and longer runs. The result keeps the drafts in `agent_drafts`, and
+its report passes the same evidence audits. The default is `1`. To compare on one case, create two
+runs with `--new-run-case`, execute each `--task-id` under a different setting, and compare
+the audits and `budget_used`.
+
 Run one named task with `FK_INVESTIGATOR_TOKEN` supplied securely and:
 
 ```

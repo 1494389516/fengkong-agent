@@ -170,6 +170,72 @@ class InvestigationQueueTests(unittest.TestCase):
         self.assertEqual(result["event"], "completed", result)
         client.chat.completions.create.assert_called_once()
 
+    def investigate(self, replies, **env):
+        """Investigate one real projected decision; return the step event, result and requests."""
+        from agent.tenancy import data_context
+        from agent.tools import online_store
+        requests, replies = [], iter(replies)
+        def create(**request):
+            requests.append(json.loads(json.dumps(request)))
+            reply = next(replies)
+            message = SimpleNamespace(content=reply, tool_calls=None)
+            if isinstance(reply, tuple):
+                call = {"id": "c1", "type": "function",
+                        "function": {"name": reply[0], "arguments": json.dumps(reply[1])}}
+                message = SimpleNamespace(content="", tool_calls=[SimpleNamespace(
+                    id="c1", function=SimpleNamespace(**call["function"]), model_dump=lambda: call)])
+            return SimpleNamespace(choices=[SimpleNamespace(message=message)], usage=SimpleNamespace(
+                prompt_tokens=100, completion_tokens=20, total_tokens=120))
+        client = mock.Mock()
+        client.with_options.return_value = client
+        client.chat.completions.create.side_effect = create
+        now = time.time()
+        event = {"event_id": "e1", "uid": "customer-77", "event_type": "order", "amount": 9999, "ts": now}
+        with data_context(self.worker):
+            online_store.decide(event, "op", lambda *_: {"action": "review", "hits": [], "degraded": False},
+                                scope=("t", "a"), source_kind="business", received_at=now)
+            investigations.consume_decision_outbox()
+        with mock.patch.dict(os.environ, {"DEEPSEEK_API_KEY": "test", **env}), \
+                mock.patch("agent.llm.make_client", return_value=client), \
+                mock.patch.object(investigation_worker, "check_model"):
+            outcome = investigation_worker.step(self.worker)
+        result = self.db().execute("SELECT result FROM investigation_tasks").fetchone()[0]
+        return outcome, json.loads(result), requests
+
+    @staticmethod
+    def report(gap):
+        return json.dumps({"verdict": "evidence_gap", "claims": [], "missing_evidence": [gap],
+                           "recommended_next_step": "human"})
+
+    def test_three_agents_draft_independently_then_synthesis_reports(self):
+        replies = [("feature_stats", {}), self.report("EVIDENCE-DRAFT customer-77"),
+                   self.report("COUNTER-DRAFT"), self.report("FINAL")]
+        outcome, result, requests = self.investigate(replies, FK_INVESTIGATION_AGENTS="3")
+        self.assertEqual(outcome["event"], "completed", (outcome, result))
+        self.assertEqual(result["investigation_agents"], 3)
+        self.assertEqual([d["role"] for d in result["agent_drafts"]], ["evidence", "counterevidence"])
+        self.assertIn("FINAL", result["summary"])
+        self.assertEqual(result["budget_used"]["tokens"], 480)
+        text = [json.dumps(r["messages"], ensure_ascii=False) for r in requests]
+        self.assertNotIn("EVIDENCE-DRAFT", text[2])
+        self.assertIn("EVIDENCE-DRAFT", text[3])
+        self.assertIn("COUNTER-DRAFT", text[3])
+        self.assertNotIn("tools", requests[3])
+        offered = [{t["function"]["name"] for t in r["tools"]} for r in requests[:3]]
+        self.assertEqual(offered[0], {"feature_stats", "get_event_evidence"})
+        self.assertNotIn("customer-77", "".join(text))
+
+    def test_synthesis_cannot_call_tools(self):
+        replies = [self.report("a"), self.report("b"), ("feature_stats", {}), self.report("FINAL")]
+        outcome, result, requests = self.investigate(replies, FK_INVESTIGATION_AGENTS="3")
+        self.assertEqual(outcome["event"], "completed", (outcome, result))
+        self.assertIn("error", requests[3]["messages"][-1]["content"])
+
+    def test_single_agent_stays_the_default(self):
+        outcome, result, requests = self.investigate([self.report("x")])
+        self.assertEqual((outcome["event"], result["investigation_agents"], len(requests)), ("completed", 1, 1))
+        self.assertNotIn("agent_drafts", result)
+
     def test_model_check_uses_the_completion_endpoint(self):
         client = mock.Mock()
         client.with_options.return_value = client
