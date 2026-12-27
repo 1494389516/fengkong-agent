@@ -56,6 +56,7 @@ _TEXT_TOOL_CALL_HINT = ("上一条回复把工具调用写成了普通文本,工
                         "需要取证就用标准工具调用重新发起,否则直接给出结论。")
 _EMPTY_ANSWER_HINT = ("上一条回复没有正文,也没有工具调用。"
                       "请缩短思考:需要取证就发起工具调用,否则直接给出结论。")
+_LAST_CALL_HINT = "token 预算只够这一次回复,不能再调用工具。请根据已有证据直接给出结论,没查到的部分写明缺口,不要猜测。"
 _TRUNCATED_HINT = "上一条回复超出输出上限，未执行其中的工具调用。请缩短回复，给出完整结论或完整工具调用。"
 
 
@@ -256,6 +257,12 @@ class Agent:
         if remaining <= 0:
             raise PermissionError("case token budget exhausted before LLM request")
         return estimate, min(max_output, remaining)
+
+    def _is_last_affordable_call(self, estimate: int, max_output: int) -> bool:
+        """下一次请求至少和这次一样大;两次请求和两次输出放不下,这次就必须作答。"""
+        remaining = (getattr(self, "case_token_budget", CASE_TOKEN_BUDGET)
+                     - getattr(self, "_case_tokens", 0))
+        return remaining < 2 * (estimate + max_output)
 
     def _charge_case(self, usage: Dict[str, int], estimate: int,
                      reserved_output: int) -> None:
@@ -538,6 +545,11 @@ class Agent:
             estimate, max_output = self._case_request_limit(
                 messages, request_tools,
                 getattr(self, "max_response_tokens", MAX_RESPONSE_TOKENS))
+            last_call = self._is_last_affordable_call(
+                estimate, getattr(self, "max_response_tokens", MAX_RESPONSE_TOKENS))
+            if last_call and request_tools:
+                messages = messages + [{"role": "user", "content": _LAST_CALL_HINT}]
+                estimate, max_output = self._case_request_limit(messages, request_tools, max_output)
             extra = {"max_tokens": max_output}
             if task is not None:
                 # UTF-8 bytes plus envelope overhead upper-bounds ordinary BPE
@@ -555,7 +567,7 @@ class Agent:
                            **getattr(self, "_completion_options", {}))
             if request_tools:  # OpenAI-compatible servers reject an empty tools array.
                 request['tools'] = request_tools
-                if getattr(self, '_answer_on_last_round', False) and round_index + 1 == rounds:
+                if last_call or (getattr(self, '_answer_on_last_round', False) and round_index + 1 == rounds):
                     request['tool_choice'] = 'none'
             if ledger:
                 ledger.reserve(node, 'generator', prompt_bound + extra['max_tokens'], task['snapshot']['budget']['max_tokens'])
@@ -609,7 +621,7 @@ class Agent:
             if on_usage:
                 on_usage(usage)
             if not msg.tool_calls:
-                can_retry = not repaired and round_index + 1 < rounds
+                can_retry = not repaired and not last_call and round_index + 1 < rounds
                 finish = saved.get("finish_reason")
                 if finish == "length" and can_retry:
                     repaired = True

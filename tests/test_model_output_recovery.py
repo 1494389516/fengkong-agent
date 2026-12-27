@@ -56,6 +56,16 @@ class ModelOutputRecoveryTests(unittest.TestCase):
         for request in requests:
             self.assertNotIn("extra_body", request)
 
+    def test_last_affordable_call_answers_from_the_evidence_so_far(self):
+        with mock.patch.object(Agent, "_case_request_limit", lambda self, m, t, out: (100, out)):
+            cfg = {"case_token_budget": 410, "max_response_tokens": 100}
+            answer, requests, executed, agent = self.ask(call("{}"), text("证据不足,建议复核"), cfg=cfg)
+        self.assertEqual((answer, len(executed)), ("证据不足,建议复核", 1))
+        self.assertNotIn("tool_choice", requests[0])
+        self.assertEqual(requests[1]["tool_choice"], "none")
+        self.assertEqual(requests[1]["messages"][-1]["content"], core._LAST_CALL_HINT)
+        self.assertNotIn(core._LAST_CALL_HINT, [m["content"] for m in agent.messages])
+
     def test_malformed_arguments_are_reported_instead_of_run_with_defaults(self):
         for bad in ('{"uid": "u_1', '["u_1"]'):
             with self.subTest(arguments=bad):
