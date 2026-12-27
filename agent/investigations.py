@@ -210,8 +210,8 @@ def claim_next(context, now=None):
                     continue
                 exhausted=attempts>=MAX_ATTEMPTS or (first is not None and now-first>RETRY_HORIZON)
                 if status in STOPPED or exhausted:
-                    body=json.loads(result) if result else {'error':'WorkerLost'}
-                    body.setdefault('investigator_principal',context.principal)
+                    body=json.loads(result) if result else {}
+                    body.setdefault('error','WorkerLost')
                     body.update(status='needs_human',attempts=attempts,
                                 reason=status if status in STOPPED else 'retries_exhausted')
                     db.execute("UPDATE investigation_tasks SET status='needs_human',result=?,lease_until=0 WHERE task_id=?",
@@ -258,10 +258,15 @@ def run_task(task_id, context, *, agent_factory=None):
             run_id = uuid.uuid4().hex
             db.execute('INSERT INTO investigation_runs VALUES(?,?,?,?,?,?,?,?)',
                 (run_id,task_id,prior[0]+1,prior[0]+1,token,now,deadline,'running'))
+            # Recorded before any work, so a crashed worker still cannot review its own case.
+            earlier=json.loads(row[2]) if row[2] else {}
+            investigators=sorted(set(earlier.get('investigator_principals',
+                [earlier['investigator_principal']] if 'investigator_principal' in earlier else [])) | {context.principal})
+            claim={'status':'running','investigator_principal':context.principal,'investigator_principals':investigators}
             from .investigation_memory import load_investigation_memory
             memory_context = load_investigation_memory(db, snapshot, limit=3)
-            db.execute('UPDATE investigation_tasks SET status=?,lease_until=?,lease_token=? WHERE task_id=?',
-                       ('running',min(time.time()+30,deadline),token,task_id));db.commit()
+            db.execute('UPDATE investigation_tasks SET status=?,lease_until=?,lease_token=?,result=? WHERE task_id=?',
+                       ('running',min(time.time()+30,deadline),token,json.dumps(claim),task_id));db.commit()
             from .lease import LeaseHeartbeat
             path=db.reconnect if postgres(db) else db.execute('PRAGMA database_list').fetchone()[2]
             heartbeat=LeaseHeartbeat(path,task_id,token,deadline)
@@ -397,6 +402,7 @@ def run_task(task_id, context, *, agent_factory=None):
             result['plan'] = plan
             result['plan_result'] = plan_result
             result['investigator_principal'] = context.principal
+            result['investigator_principals'] = investigators
             result['case_id'] = snapshot['case_id']
             result['revision'] = snapshot.get('revision', 1)
             result['budget_ledger'] = ledger.usage()
@@ -410,6 +416,7 @@ def run_task(task_id, context, *, agent_factory=None):
                       'budget_stop' if isinstance(exc, PermissionError) and 'budget' in str(exc) else 'failed')
             failure={'error':type(exc).__name__,'status':status,'investigator_principal':context.principal}
             if ledger is not None:
+                failure['investigator_principals']=investigators
                 failure.update(budget_ledger=ledger.usage(),resource_ledger=ledger.resource_usage(),cost_ledger=ledger.cost_usage())
             changed=db.execute('UPDATE investigation_tasks SET status=?,result=?,lease_until=0 WHERE task_id=? AND lease_token=? AND lease_until>?',
                        (status,json.dumps(failure),task_id,token,time.time())).rowcount

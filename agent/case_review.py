@@ -109,8 +109,13 @@ def new_run(context,case_id,revision):
 def _investigators(db,case_id):
     # Review decisions are combined across inference runs. Independence must
     # therefore cover the case, not just the result selected in the workbench.
-    return {json.loads(raw).get('investigator_principal') for (raw,) in db.execute(
-        'SELECT result FROM investigation_tasks WHERE case_id=? AND result IS NOT NULL',(case_id,))}
+    # A task can also be retried by a different worker identity.
+    found=set()
+    for (raw,) in db.execute('SELECT result FROM investigation_tasks WHERE case_id=? AND result IS NOT NULL',(case_id,)):
+        result=json.loads(raw)
+        found.add(result.get('investigator_principal'))
+        found.update(result.get('investigator_principals',[]))
+    return found
 
 
 def _review_schema(db):

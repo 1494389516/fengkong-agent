@@ -97,7 +97,7 @@ class InvestigationQueueTests(unittest.TestCase):
             investigations.run_task("three", self.worker)
 
     def test_human_can_review_a_handed_off_case_but_the_worker_cannot(self):
-        self.add("case", "interrupted", starts=[time.time()])
+        self.add("case", "interrupted", starts=[time.time()], result={"investigator_principal": "worker"})
         investigations.claim_next(self.worker)
         item = case_review.detail(self.reviewer, "case")
         request = {"task_id": "case", "result_digest": item["result_digest"], "verdict": "benign",
@@ -108,6 +108,42 @@ class InvestigationQueueTests(unittest.TestCase):
         same_person = dataclasses.replace(self.reviewer, principal="worker")
         with self.assertRaises(PermissionError):
             case_review.review(same_person, dict(request, request_id="r2"))
+
+    def test_every_worker_that_tried_a_case_is_barred_from_reviewing_it(self):
+        import dataclasses
+        class Killed(BaseException):
+            pass
+        def die():
+            self.expire()
+            raise Killed
+        self.add("case")
+        db = self.db()
+        body = json.loads(db.execute("SELECT snapshot FROM investigation_tasks").fetchone()[0])
+        body.update(allowed_tools=["feature_stats"], budget={"max_tokens": 60000, "max_tool_calls": 12},
+                    entity_ref="case", as_of=time.time(), tenant_id="t", app_id="a")
+        db.execute("UPDATE investigation_tasks SET snapshot=?", (json.dumps(body),))
+        db.commit()
+        for principal in ("first", "second"):
+            # Lease loss: the attempt dies without being able to store its own failure.
+            with self.assertRaises(Killed):
+                investigations.run_task("case", dataclasses.replace(self.worker, principal=principal),
+                                        agent_factory=die)
+        db.execute("UPDATE investigation_runs SET started_at=started_at-901")
+        db.commit()
+        investigations.claim_next(dataclasses.replace(self.worker, principal="third"))
+        item = case_review.detail(self.reviewer, "case")
+        self.assertEqual(item["status"], "needs_human")
+        request = {"task_id": "case", "result_digest": item["result_digest"], "verdict": "benign",
+                   "note": "checked evidence", "matures_at": 0, "request_id": "r1"}
+        for principal in ("first", "second"):
+            with self.assertRaises(PermissionError):
+                case_review.review(dataclasses.replace(self.reviewer, principal=principal), request)
+        case_review.review(self.reviewer, request)
+
+    def expire(self):
+        db = self.db()
+        db.execute("UPDATE investigation_tasks SET lease_until=0")
+        db.commit()
 
     def test_projected_decision_is_investigated_within_the_default_budget(self):
         from agent.tenancy import data_context
