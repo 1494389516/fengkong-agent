@@ -102,7 +102,7 @@ def _save(fig, filename: str) -> str:
 
 def _events_df(uid: Optional[str] = None) -> pd.DataFrame:
     df = pd.DataFrame(load_events())
-    if uid is not None:
+    if uid is not None and not df.empty:
         df = df[df["uid"] == uid]
     if df.empty:
         return df
@@ -446,6 +446,8 @@ def _labels() -> dict:
 def _account_features() -> pd.DataFrame:
     """逐账号特征表:featurelib 统一特征层 + 标签,行序:label 分组内按 uid。"""
     feats = batch_features()
+    if feats.empty:
+        return feats
     labels = _labels()
     feats["label"] = [labels.get(u, "unlabeled") for u in feats.index]
     return feats.sort_values(["label", "uid"])
@@ -460,12 +462,16 @@ MAX_COHORT_ROWS = 40  # 大数据集下热力图行数上限,超出取事件数 
         "全量账号群体对比图(PNG,seaborn):上图为账号×特征热力图(颜色=列内"
         "归一化、格内标原始值,行标注 fraud/normal 标签),下图为各账号事件间隔"
         "箱线图(对数轴)。用于跨账号横向对比、找区分欺诈与正常的特征。"
-        "返回文件路径与逐账号特征表;注意 min_gap_seconds 越小越可疑。"
+        "返回文件路径与逐账号特征表;无事件时返回 nothing_to_plot=true,不出图。"
+        "注意 min_gap_seconds 越小越可疑。"
     ),
     parameters={"type": "object", "properties": {}},
 )
 def chart_cohort_features():
     feats = _account_features()
+    if feats.empty:
+        return {"nothing_to_plot": True, "accounts": 0, "features": [],
+                "note": "没有账号事件,无法绘制群体特征图。"}
     truncated = None
     if len(feats) > MAX_COHORT_ROWS:
         total = len(feats)
