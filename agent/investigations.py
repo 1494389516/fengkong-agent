@@ -181,6 +181,10 @@ def list_cases(context):
             db.close()
 
 
+class SupersededTask(RuntimeError):
+    pass
+
+
 def claim_next(context, now=None):
     """Settle finished-with tasks, then return the oldest runnable task ID or None.
 
@@ -226,11 +230,12 @@ def claim_next(context, now=None):
             db.close()
 
 
-def run_task(task_id, context, *, agent_factory=None):
+def run_task(task_id, context, *, agent_factory=None, current_only=False):
     """An authenticated investigation worker explicitly invokes the Agent.
 
     HTTP ingress only creates records; it never calls an LLM. Worker credentials
     grant cases.run, and permitted tools are intersected with the immutable task.
+    current_only refuses a task whose case has moved on to newer evidence.
     """
     context.require('cases.run')
     with data_context(context):
@@ -240,10 +245,12 @@ def run_task(task_id, context, *, agent_factory=None):
         heartbeat = None
         try:
             begin_write(db)
-            row=db.execute('SELECT t.snapshot,t.status,t.result,t.lease_until FROM investigation_tasks t '
+            row=db.execute('SELECT t.snapshot,t.status,t.result,t.lease_until,c.body FROM investigation_tasks t '
               'JOIN cases c ON c.case_id=t.case_id WHERE t.task_id=? AND c.tenant=? AND c.app=?',
               (task_id,context.tenant,context.app)).fetchone()
             if not row: raise PermissionError('task outside authorized domain')
+            if current_only and json.loads(row[4]).get('task_id')!=task_id:
+                raise SupersededTask('case has newer evidence')
             if row[1]=='success':
                 db.rollback();return json.loads(row[2])
             if row[1] in STOPPED+('needs_human',):

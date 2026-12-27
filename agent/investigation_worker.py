@@ -4,7 +4,7 @@ import json
 import os
 import time
 from .tenancy import authenticate
-from .investigations import claim_next, run_task
+from .investigations import SupersededTask, claim_next, run_task
 from .case_review import new_run
 
 
@@ -29,7 +29,9 @@ def step(context):
     except Exception as exc:
         return {'event': 'model_unavailable', 'error': type(exc).__name__}
     try:
-        run_task(task_id, context)
+        run_task(task_id, context, current_only=True)
+    except SupersededTask:
+        return {'event': 'superseded', 'task_id': task_id}
     except Exception as exc:
         return {'event': 'attempt_failed', 'task_id': task_id, 'error': type(exc).__name__}
     return {'event': 'completed', 'task_id': task_id}
@@ -48,7 +50,7 @@ def watch(authenticate_worker, interval, *, once=False):
             delay = min(max(delay*2, 10), 300)
         else:
             delay = interval
-        if result['event'] != 'completed':
+        if result['event'] not in ('completed', 'superseded'):
             time.sleep(delay)
 
 

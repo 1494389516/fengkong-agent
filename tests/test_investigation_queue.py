@@ -181,6 +181,17 @@ class InvestigationQueueTests(unittest.TestCase):
         self.assertEqual(result["event"], "model_unavailable")
         self.assertEqual(self.task("case")[0], "queued")
 
+    def test_evidence_arriving_during_the_model_check_stops_the_old_task(self):
+        self.add("old")
+        def new_evidence():
+            db = self.db()
+            db.execute("UPDATE cases SET body=?", (json.dumps({"task_id": "newer"}),))
+            db.commit()
+        with mock.patch.object(investigation_worker, "check_model", side_effect=new_evidence):
+            result = investigation_worker.step(self.worker)
+        self.assertEqual(result, {"event": "superseded", "task_id": "old"})
+        self.assertEqual(self.db().execute("SELECT COUNT(*) FROM investigation_runs").fetchone()[0], 0)
+
     def test_model_outage_does_not_consume_attempts(self):
         self.add("case")
         with mock.patch.object(investigation_worker, "run_task") as run, \
@@ -193,7 +204,7 @@ class InvestigationQueueTests(unittest.TestCase):
     def test_watch_drains_queue_and_survives_a_failed_task(self):
         self.add("bad")
         self.add("good")
-        def run(task_id, context):
+        def run(task_id, context, current_only):
             db = self.db()
             failed = task_id == "bad"
             db.execute("UPDATE investigation_tasks SET status=? WHERE task_id=?",
