@@ -7,6 +7,8 @@ from unittest import mock
 
 import serve
 from agent import investigations, order_shadow
+from agent.compute_admission import DEFAULT_CONTRACT
+from agent.compute_budget import ComputeBudgetExceeded, feature_budget
 from agent.tenancy import AuthContext, data_context
 from agent.tools import online_store
 from tests.test_decision_path_reliability import DecisionPathCase
@@ -67,6 +69,16 @@ class OrderShadowTests(DecisionPathCase):
         for i, uid in enumerate(("u1", "u2")):
             self.order(uid, i, device_id="d" * 256 + uid)
         self.assertEqual(self.order("u3", 5, device_id="d" * 256)["order_shadow"]["hits"], [])
+
+    def test_slow_seeks_stop_at_the_deadline(self):
+        db = mock.Mock(dialect="postgres")
+        def seek(*_):
+            time.sleep(0.03)
+            return mock.Mock(fetchone=lambda: ("u%d" % db.execute.call_count, self.now + 99))
+        db.execute.side_effect = seek
+        with self.assertRaises(ComputeBudgetExceeded), feature_budget({**DEFAULT_CONTRACT, "deadline_ms": 50}):
+            order_shadow._device(db, "t", "a", {"uid": "u", "device_id": "d", "ts": self.now}, [])
+        self.assertLess(db.execute.call_count, 4)
 
     def test_failure_never_changes_the_official_decision(self):
         with mock.patch.object(order_shadow, "_device", side_effect=ValueError), self.assertLogs(order_shadow.logger):

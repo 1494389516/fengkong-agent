@@ -2,6 +2,7 @@
 import logging
 import math
 
+from .compute_budget import current_budget, feature_budget, sql_budget
 from .storage import json_text
 
 SHARED_DEVICE_MIN_ACCOUNTS = 3
@@ -14,7 +15,6 @@ logger = logging.getLogger(__name__)
 def evaluate(db, tenant, app, event):
     """Return the audit entry of one order. A failure is recorded, never raised."""
     result = {"version": 1, "hits": [], "account_status": "error", "device_status": "error"}
-    from .compute_budget import feature_budget, sql_budget
     try:
         with feature_budget(), sql_budget(db):
             hits = []
@@ -53,7 +53,10 @@ def _device(db, tenant, app, event, hits):
              "substr(" + json_text(db, "body", "device_id") + ",1,257)=? AND " + uid + ">? "
              "ORDER BY " + uid + ",occurred_at LIMIT 1")
     accounts, cursor = {event["uid"]}, ""
+    budget = current_budget()
     for _ in range(MAX_SEEKS):
+        if budget is not None:
+            budget.check()  # PostgreSQL's timeout covers each statement, not the whole loop.
         row = db.execute(query, (tenant, app, device, cursor)).fetchone()
         if row is None:
             return "available"
