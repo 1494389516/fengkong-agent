@@ -137,6 +137,12 @@ def _compute(event: dict, operator: str) -> dict:
 
 def _decide(event: dict, operator: str = "serve", received_at: float = None,
             *, scope=None, source_kind="legacy_client", prepare=None) -> dict:
+    from agent.tools.datasource import pinned_data_dir
+    with pinned_data_dir():
+        return _decide_pinned(event, operator, received_at, scope, source_kind, prepare)
+
+
+def _decide_pinned(event, operator, received_at, scope, source_kind, prepare):
     from agent.tools import online_store
     scope = scope or (os.environ.get("FK_SERVE_TENANT", "local"),
                       os.environ.get("FK_SERVE_APP", "default"))

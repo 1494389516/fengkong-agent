@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import threading
 
 KINDS = ('online', 'agent', 'graph', 'features', 'knowledge')
 SCHEMA_VERSION = 1
@@ -79,6 +80,29 @@ def _parameters(sql):
                    else t.replace('%', '%%') for i, t in enumerate(tokens))
 
 
+# Only writable 'online' connections are reused: other stores rely on close() to
+# release session locks or change session settings.
+MAX_IDLE = 16
+_idle = []  # (key, raw connection), most recently used last
+_idle_lock = threading.Lock()
+
+
+def _take_idle(key):
+    with _idle_lock:
+        for i in range(len(_idle) - 1, -1, -1):
+            if _idle[i][0] == key:
+                return _idle.pop(i)[1]
+    return None
+
+
+def _keep_idle(key, raw):
+    with _idle_lock:
+        _idle.append((key, raw))
+        oldest = _idle.pop(0)[1] if len(_idle) > MAX_IDLE else None
+    if oldest is not None:
+        oldest.close()
+
+
 class PostgresConnection:
     dialect = 'postgres'
 
@@ -89,6 +113,18 @@ class PostgresConnection:
         self.prefix = namespace() if prefix is None else prefix
         self.schema = schema(kind, self.prefix)
         self._url = database_url() if url is None else url
+        self._idle_key = ((os.getpid(), self._url, self.schema)
+                          if kind == 'online' and not readonly and verify else None)
+        while self._idle_key and (raw := _take_idle(self._idle_key)) is not None:
+            self.raw = raw
+            try:
+                self._check_version()
+                return
+            except psycopg.OperationalError:
+                raw.close()  # Dropped while idle, e.g. by a server restart.
+            except BaseException:
+                raw.close()
+                raise
         self.raw = psycopg.connect(self._url, autocommit=True, connect_timeout=10)
         try:
             self.raw.execute(sql.SQL('SET search_path TO {}, pg_catalog').format(sql.Identifier(self.schema)))
@@ -97,12 +133,15 @@ class PostgresConnection:
             if readonly:
                 self.raw.execute('SET default_transaction_read_only = on')
             if verify:
-                row = self.raw.execute('SELECT version FROM storage_version WHERE singleton=1').fetchone()
-                if row != (SCHEMA_VERSION,):
-                    raise RuntimeError('PostgreSQL schema migration required')
+                self._check_version()
         except BaseException:
             self.raw.close()
             raise
+
+    def _check_version(self):
+        row = self.raw.execute('SELECT version FROM storage_version WHERE singleton=1').fetchone()
+        if row != (SCHEMA_VERSION,):
+            raise RuntimeError('PostgreSQL schema migration required')
 
     def execute(self, query, params=()):
         # Match SQLite's explicit-transaction DML contract, without implicit
@@ -133,7 +172,15 @@ class PostgresConnection:
             self.raw.execute('ROLLBACK')
 
     def close(self):
-        self.raw.close()
+        raw, self.raw = self.raw, None
+        if raw is None:
+            return
+        from psycopg.pq import TransactionStatus
+        # An open or broken transaction is never handed to the next caller.
+        if self._idle_key and raw.info.transaction_status == TransactionStatus.IDLE:
+            _keep_idle(self._idle_key, raw)
+        else:
+            raw.close()
 
     def reconnect(self):
         return PostgresConnection(self.kind, readonly=self.readonly, prefix=self.prefix, url=self._url)
