@@ -1,5 +1,6 @@
 """An answer may only say a proposal was submitted when a tool call really queued one."""
 import copy
+import time
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -44,13 +45,24 @@ class UnnamedWriteTests(unittest.TestCase):
     def test_promising_to_submit_in_a_final_answer_counts_as_a_claim(self):
         for text in ("我同意拉黑；现按点名提交 black 名单申请，待 /approve 后生效。",
                      "待提交：`blacklist_add(dimension=uid, value=u_1002)` — 我现在提交。", "我正在提交拉黑申请。",
-                     "风险等级高，拉黑申请已备好，我现在提交。"):
+                     "风险等级高，拉黑申请已备好，我现在提交。",
+                     "拉黑申请已准备好。我现在提交。", "我现在调用 `blacklist_add` 提交拉黑申请。",
+                     "我现在提交拉黑申请，还需要我查关联账号吗？"):
             self.assertTrue(claims_submission(text), text)
-        for text in ("需要我现在提交拉黑申请吗？", "如果你同意，我现在提交拉黑申请", "你确认后，我马上提交拉黑申请",
+        for text in ("需要我现在提交拉黑申请吗？", "**要我现在提交升黑(`blacklist_add`)吗?** 提交后需你 `/approve` 才生效。",
+                     "要我现在把 appeal #2 的决议提交为 accept（进入待审批队列）吗?",
+                     "我现在提交拉黑申请，可以吗？",
+                     "我现在提交拉黑申请，你同意吗？", "我现在提交拉黑申请，您看可以吗？",
+                     "我现在提交拉黑申请，还是先查关联账号？", "建议拉黑。我现在提交回测任务。", "如果你同意，我现在提交拉黑申请", "你确认后，我马上提交拉黑申请",
                      "确认的话，我现在提交拉黑申请", "你点名，我马上提交拉黑提案", "现在不能提交拉黑申请",
                      "现有证据不足，建议提交拉黑申请", "现有规则下须提交阈值提案", "现在需要你提交申请",
                      "现在提交申诉材料"):
             self.assertFalse(claims_submission(text), text)
+
+    def test_long_identifiers_do_not_stall_the_check(self):
+        started = time.monotonic()
+        self.assertFalse(claims_submission("我现在调用blacklist_add处理DEV_" + "a1" * 200 + "的拉黑申请"))
+        self.assertLess(time.monotonic() - started, 1)
 
     def test_blanket_graylist_request_only_gets_suggestions(self):
         self.assertFalse(capability.user_requests_write("跑一下灰名单巡检,该升黑的升黑,该出灰的出灰。"))
