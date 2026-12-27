@@ -168,8 +168,8 @@ PUBLIC_NUMBERS = frozenset((
 
 PUBLIC_NUMBERS = PUBLIC_NUMBERS | (COMPUTE_FIELDS - {'compute_contract', 'operator', 'fallback'})
 
-# Rule limits, weights, counts and aggregate statistics. Customer lifetime value,
-# coordinates, ticket ids and the generic "value" field stay opaque.
+# Rule limits, weights, counts and aggregate statistics. Customer lifetime value and
+# losses derived from it (one false positive reveals that customer), coordinates, ticket ids and the generic "value" field stay opaque.
 PUBLIC_NUMBERS = PUBLIC_NUMBERS | frozenset("""
  R001 R002 R003 R004 R005 R006 R007
  r001_weight r002_weight r003_weight r004_weight r005_weight r006_weight r007_weight
@@ -192,8 +192,7 @@ PUBLIC_NUMBERS = PUBLIC_NUMBERS | frozenset("""
  null_rate flag_rate reject_rate review_rate release_rate promote_rate change_rate
  rel_change mismatch_rate realized_fpr_normal_wide share split_ratio coverage
  login order coupon_claim pass review reject normal fraud observe release promote_to_black
- cost cost_delta expected_loss expected_loss_delta fn_cost fp_cost fp_cost_est
- fp_ltv_at_risk blocked_fraud_amount missed_fraud_amount
+ cost cost_delta fn_cost fp_cost blocked_fraud_amount missed_fraud_amount
  accounts_checked accounts_evaluated acked_alarms acked_count age_days agree alarm_count
  alert_count analyst_overrides appeals_pending baseline_window benchmark_buckets bucket_count
  candidate_count changed_accounts changed_count checked compared counts current_window

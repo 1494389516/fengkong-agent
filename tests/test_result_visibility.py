@@ -45,6 +45,15 @@ class ResultVisibilityTests(unittest.TestCase):
         self.assertRegex(out["blacklist_hits"][0], r"^uid=UID_[0-9a-f]+\(black\)$")
         self.assertEqual(self.tok.detokenize(out["blacklist_hits"][0]), "uid=alice-9(black)")
 
+    def test_losses_derived_from_customer_value_stay_tokenized(self):
+        out = self.project("rule_backtest", {"cost": {
+            "fp_ltv_at_risk": 3450.0, "expected_loss": 345.0, "missed_fraud_amount": 0.0}})
+        self.assertEqual(out["cost"]["missed_fraud_amount"], 0.0)
+        for field in ("fp_ltv_at_risk", "expected_loss"):
+            self.assertRegex(out["cost"][field], r"^TEXT_")
+        for tool, field in (("threshold_calibrate", "expected_loss_delta"), ("graylist_metrics", "fp_cost_est")):
+            self.assertNotIn("345.0", json.dumps(self.project(tool, {"result": {field: 345.0}})))
+
 
 if __name__ == "__main__":
     unittest.main()
