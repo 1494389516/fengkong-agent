@@ -414,9 +414,10 @@ class Agent:
         wanted = getattr(self, "max_response_tokens", MAX_RESPONSE_TOKENS)
         try:
             following, _ = self._case_request_limit(
-                [self.messages[0], *self.messages[cut:]], request_tools, wanted)
-            # 摘要的输出计费一次,随后又作为下一次请求的输入。
-            needed = following + wanted + 2 * max_summary
+                [self.messages[0], *self.messages[cut:], {"role": "user", "content": _LAST_CALL_HINT}],
+                request_tools, wanted)
+            # 摘要的输出计费一次,随后又作为下一次请求的输入;输入估算偏高,按两倍留。
+            needed = following + wanted + 3 * max_summary
             return self._case_request_limit(request, [], needed)[1] == needed
         except PermissionError:
             return False

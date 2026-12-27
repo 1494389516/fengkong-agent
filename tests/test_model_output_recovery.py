@@ -246,6 +246,25 @@ class ModelOutputRecoveryTests(unittest.TestCase):
         self.assertNotIn("证据0 ", convo)
         self.assertNotIn("证据1 ", convo)
 
+    def test_trimmed_results_leave_room_for_the_full_final_answer(self):
+        agent = self.ask(text("好"))[3]
+        agent.messages.append({"role": "user", "content": "继续"})
+        cut, convo, wanted = len(agent.messages) - 1, "证据" * 500, agent.max_response_tokens
+        low, high = 1, core.CASE_TOKEN_BUDGET
+        while low < high:  # 刚好允许补摘录的最小预算
+            agent.case_token_budget = (low + high) // 2
+            if agent._summary_affordable(convo, cut, 1024):
+                high = agent.case_token_budget
+            else:
+                low = agent.case_token_budget + 1
+        agent.case_token_budget = low
+        agent._case_tokens += agent._case_request_limit(agent._summary_messages(convo), [], 1)[0] + 1024
+        # 1024 token 的中文摘要约 1700 字。
+        after = [agent.messages[0], {"role": "assistant", "content": "【历史摘要】\n" + "结" * 1700},
+                 agent.messages[cut], {"role": "user", "content": core._LAST_CALL_HINT}]
+        tools = core.tools.schemas(pack=agent._effective_pack())
+        self.assertEqual(agent._case_request_limit(after, tools, wanted)[1], wanted)
+
     def test_trimmed_results_follow_the_message_after_compaction_and_reset(self):
         agent = self.ask(text("好"))[3]
         agent.messages += [{"role": "user", "content": "继续"},
