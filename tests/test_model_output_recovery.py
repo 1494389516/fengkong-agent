@@ -223,6 +223,29 @@ class ModelOutputRecoveryTests(unittest.TestCase):
                     self.assertIn(previous, convo)
                     self.assertTrue(convo.endswith("最新结论"))
 
+    def test_repeated_summaries_keep_the_request_and_every_account(self):
+        agent = self.ask(text("好"))[3]
+        agent.messages = agent.messages[:1]
+        replies = iter(["账号:\nUID_aaaaaaaa11111111 拒绝 R002 间隔3秒\nu_1001 通过",
+                        "账号:\nUID_bbbbbbbb22222222 拒绝 R001", "账号:\nu_1009 拒绝 R006"])
+        agent.client.chat.completions.create = lambda **_: SimpleNamespace(
+            choices=[SimpleNamespace(message=text(next(replies)))],
+            usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5, total_tokens=15))
+        for question in ("工单 GD-7731,\n周四前答复。查 UID_aaaaaaaa11111111", "再查 b", "再查 u_1009"):
+            agent.messages += [{"role": "user", "content": question}, {"role": "assistant", "content": "结论"},
+                               {"role": "user", "content": "继续"}]
+            self.assertTrue(agent._checkpoint_now())
+        self.assertEqual(agent.messages[1]["content"].splitlines(), [
+            "【历史摘要】", "【最初提问】工单 GD-7731, 周四前答复。查 UID_aaaaaaaa11111111", "账号:", "u_1009 拒绝 R006",
+            "【补回的账号】UID_bbbbbbbb22222222 拒绝 R001",
+            "【补回的账号】UID_aaaaaaaa11111111 拒绝 R002 间隔3秒", "【补回的账号】u_1001 通过"])
+
+    def test_restored_accounts_are_bounded(self):
+        old = "\n".join("u_%d " % i + "据" * 200 for i in range(40))
+        result = Agent._restore_dropped("新摘要", old, [])
+        self.assertLessEqual(len(result), core.SUMMARY_MAX_CHARS)
+        self.assertIn("u_0 ", result)
+
     def test_second_summary_fills_the_input_cap_with_partial_dialogue(self):
         agent = self.ask(text("好"))[3]
         agent.messages[1:] = [{"role": "assistant", "content": "【历史摘要】\n" + "要" * 900}] + [
@@ -284,7 +307,7 @@ class ModelOutputRecoveryTests(unittest.TestCase):
 
         agent.client.chat.completions.create = create
         self.assertTrue(agent._checkpoint_now())
-        self.assertEqual([m["content"] for m in agent.messages[1:]], ["【历史摘要】\n摘要", "继续"])
+        self.assertEqual([m["content"] for m in agent.messages[1:]], ["【历史摘要】\n【最初提问】查一下\n摘要", "继续"])
         return sent[0]
 
     def test_history_summary_sees_results_trimmed_in_earlier_turns(self):
