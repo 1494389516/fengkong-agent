@@ -19,12 +19,12 @@ class FraudBaselineTests(unittest.TestCase):
     second = (2, "2015-01-01 12:00", "2015-01-03 00:00", "d", 1.0)
     later = (3, "2015-01-02 12:00", "2015-01-04 00:00", "d", 2.0)
 
-    def test_features_count_only_earlier_events(self):
+    def test_links_count_only_accounts_that_already_ordered(self):
         table = fb.features(orders(self.first, self.second, self.later))
-        self.assertEqual(table["device_accounts"].tolist(), [2, 3, 3])
+        self.assertEqual(table["device_accounts"].tolist(), [1, 2, 3])
         self.assertEqual(table["device_orders"].tolist(), [0, 1, 2])
-        self.assertEqual(table["ip_accounts"].tolist(), [2, 2, 1])
-        self.assertEqual(table["since_other_account"].tolist(), [43200, 43200, 86400])
+        self.assertEqual(table["ip_accounts"].tolist(), [1, 2, 1])
+        np.testing.assert_array_equal(table["since_other_account"], [np.nan, 86400, 86400])
         self.assertEqual(table["signup_to_order"].tolist(), [86400, 129600, 129600])
 
     def test_later_orders_do_not_change_earlier_features(self):

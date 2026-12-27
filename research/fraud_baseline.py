@@ -34,23 +34,18 @@ def load(folder):
 
 
 def features(orders):
-    """每单一行,只看下单时刻及之前的注册和订单。同一时刻先注册后下单。"""
-    users, devices, ips = (orders[c].tolist() for c in ("user_id", "device_id", "ip_address"))
-    events = sorted([(t, 0, i) for i, t in enumerate(orders["signup_time"])]
-                    + [(t, 1, i) for i, t in enumerate(orders["purchase_time"])])
-    on_device, on_ip = defaultdict(set), defaultdict(set)
-    order_count, last_seen = defaultdict(int), defaultdict(dict)
+    """每单一行。数据没说明设备和 IP 是注册时还是下单时采集的,所以关联特征只认此前已下单的记录。"""
+    users, devices, ips, times = (orders[c].tolist() for c in ("user_id", "device_id", "ip_address", "purchase_time"))
+    on_ip, order_count, last_order = defaultdict(set), defaultdict(int), defaultdict(dict)
     rows = [None] * len(orders)
-    for when, is_order, i in events:
-        user, device, ip = users[i], devices[i], ips[i]
-        if is_order:
-            others = [t for u, t in last_seen[device].items() if u != user]
-            rows[i] = (len(on_device[device] | {user}), order_count[device], len(on_ip[ip] | {user}),
-                       (when - max(others)).total_seconds() if others else np.nan)
-            order_count[device] += 1
-        on_device[device].add(user)
+    for i in sorted(range(len(orders)), key=times.__getitem__):
+        user, device, ip, when = users[i], devices[i], ips[i], times[i]
+        others = [t for u, t in last_order[device].items() if u != user]
         on_ip[ip].add(user)
-        last_seen[device][user] = when
+        rows[i] = (len(others) + 1, order_count[device], len(on_ip[ip]),
+                   (when - max(others)).total_seconds() if others else np.nan)
+        order_count[device] += 1
+        last_order[device][user] = when
     table = pd.DataFrame(rows, columns=DEVICE, dtype=float)
     table["amount"], table["age"] = orders["purchase_value"], orders["age"]
     table["signup_to_order"] = (orders["purchase_time"] - orders["signup_time"]).dt.total_seconds()
