@@ -41,6 +41,7 @@ UNREAD_PLACEHOLDER = "[未读:结果放不下,未展示。需要时缩小范围�
 _PLACEHOLDERS = (TRIM_PLACEHOLDER, UNREAD_PLACEHOLDER)
 SUMMARY_MESSAGE_CHARS = 500  # 历史摘要里每条消息的取样长度
 SUMMARY_INPUT_CHARS = 16000
+SUMMARY_PREFIX = "【历史摘要】\n"
 
 # ⑤ checkpoint 摘要:每积累 N 次 ask 压缩一次旧历史。0 = 关闭(默认)。
 #   仅当"必须跨案例保留记忆、又不能 reset"时才开;否则优先用 ③ reset,更便宜也更缓存友好。
@@ -354,6 +355,10 @@ class Agent:
             return False
         max_summary = min(1024, getattr(self, "max_response_tokens", MAX_RESPONSE_TOKENS))
         lines = ["%s: %s" % (m["role"], (m.get("content") or "")[:SUMMARY_MESSAGE_CHARS]) for m in body]
+        first = body[0].get("content") or ""
+        has_previous = body[0]["role"] == "assistant" and first.startswith(SUMMARY_PREFIX)
+        if has_previous:  # 旧摘要是更早历史的唯一记录,不取样
+            lines[0] = "assistant: " + first
         # 已裁结果的摘录只用剩余空间,从最近的补起,不挤掉对话里的结论。
         for i in sorted(self._trimmed, reverse=True):
             if i < cut:
@@ -362,16 +367,21 @@ class Agent:
                 if not self._summary_affordable("\n".join(restored), cut, max_summary):
                     break
                 lines = restored
-        convo = "\n".join(lines)[-SUMMARY_INPUT_CHARS:]
-        summary_messages = self._summary_messages(convo)
-        # 摘要请求本身超限时才从最早处裁剪;能放下就完整保留。
+        head = (lines.pop(0) + "\n")[:SUMMARY_INPUT_CHARS] if has_previous else ""
+        convo = "\n".join(lines)
+        convo = convo[max(0, len(head) + len(convo) - SUMMARY_INPUT_CHARS):]
+        summary_messages = self._summary_messages(head + convo)
+        # 摘要请求本身超限时才从最早处裁剪,旧摘要最后才裁;能放下就完整保留。
         budget = getattr(self, "context_token_budget", CONTEXT_EST_TOKEN_BUDGET)
-        while budget > 0 and convo:
+        while budget > 0 and (head or convo):
             over = self._estimate_tokens(summary_messages) - budget
             if over <= 0:
                 break
-            convo = convo[over:]
-            summary_messages[1]["content"] = convo
+            if convo:
+                convo = convo[over:]
+            else:
+                head = head[:-over]
+            summary_messages[1]["content"] = head + convo
         estimate, max_output = self._case_request_limit(
             summary_messages, [], max_summary)
         resp = self.client.chat.completions.create(
@@ -390,7 +400,7 @@ class Agent:
             return False
         self.messages = [
             {"role": "system", "content": self._system},
-            {"role": "assistant", "content": "【历史摘要】\n" + summary},
+            {"role": "assistant", "content": SUMMARY_PREFIX + summary},
         ] + self.messages[cut:]
         self._trimmed = {i - cut + 2: text for i, text in self._trimmed.items() if i >= cut}
         return True
