@@ -73,7 +73,7 @@ def connect(*, _migration=False):
                 CREATE INDEX IF NOT EXISTS events_account_order
                   ON events(tenant, app, json_extract(body, '$.uid'), occurred_at, event_id);
                 CREATE INDEX IF NOT EXISTS events_device_account
-                  ON events(tenant, app, substr(json_extract(body, '$.device_id'),1,256),
+                  ON events(tenant, app, substr(json_extract(body, '$.device_id'),1,257),
                             json_extract(body, '$.uid'), occurred_at);
                 CREATE TABLE IF NOT EXISTS outbox (
                     decision_id TEXT PRIMARY KEY, body TEXT NOT NULL, exported INTEGER DEFAULT 0);

@@ -63,6 +63,11 @@ class OrderShadowTests(DecisionPathCase):
         self.assertEqual(self.order("u1", 2, device_id="d" * 300)["order_shadow"]["device_status"], "invalid")
         self.assertNotIn("order_shadow", self.order("u1", 3, type="login"))
 
+    def test_longer_ids_sharing_a_prefix_are_other_devices(self):
+        for i, uid in enumerate(("u1", "u2")):
+            self.order(uid, i, device_id="d" * 256 + uid)
+        self.assertEqual(self.order("u3", 5, device_id="d" * 256)["order_shadow"]["hits"], [])
+
     def test_failure_never_changes_the_official_decision(self):
         with mock.patch.object(order_shadow, "_device", side_effect=ValueError), self.assertLogs(order_shadow.logger):
             record = self.order("u1", device_id="emu")

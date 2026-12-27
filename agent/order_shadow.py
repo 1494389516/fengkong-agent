@@ -48,8 +48,9 @@ def _device(db, tenant, app, event, hits):
         return "invalid"
     uid = json_text(db, "body", "uid")
     # Matches the events_device_account index: each seek reads one account's earliest event.
+    # Character 257 keeps longer IDs from matching a 256-character one.
     query = ("SELECT " + uid + ",occurred_at FROM events WHERE tenant=? AND app=? AND "
-             "substr(" + json_text(db, "body", "device_id") + ",1,256)=? AND " + uid + ">? "
+             "substr(" + json_text(db, "body", "device_id") + ",1,257)=? AND " + uid + ">? "
              "ORDER BY " + uid + ",occurred_at LIMIT 1")
     accounts, cursor = {event["uid"]}, ""
     for _ in range(MAX_SEEKS):
