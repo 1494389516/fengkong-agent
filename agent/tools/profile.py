@@ -15,6 +15,7 @@ import json
 from typing import Dict, List, Optional
 
 from . import tool
+from .ask_state import PROFILE_HINT, WHITELIST_HINT
 from .backtest import account_verdicts
 from .blacklist import blacklist_query
 from .datasource import audit_log_path, load_accounts, load_events, load_reports
@@ -62,7 +63,7 @@ def _disposal_history(uid: str) -> List[Dict]:
     name="account_profile",
     description=(
         "账号一站式调查档案:主档、账龄/首单间隔、LTV、当前判定与命中规则、"
-        "监控与地理跳变、IP 类型、设备关联、举报及审批史。调查账号先调用。"
+        "监控与地理跳变、IP 类型统计、uid 名单含失效记录、设备关联、举报及审批史。调查账号先调用。"
         "若返回 next_action=stop,停止调查,勿再拆查名单/特征/监控/体检。"
         "档案已有字段勿重复调 blacklist_query/ip_intel/device_intel,缺失时才补。"
         "关联分量内勿逐个查账号,用 graph_relations/device_intel 的 member_verdicts。"
@@ -132,14 +133,16 @@ def account_profile(uid: str):
                         acct["register_device"], "、".join(sorted(used_devices)))]
         result["value"] = _value_tier(acct.get("ltv", 0.0))
 
-    # 白名单状态(处置建议必看):行为规则对其失效、reject 级证据降档 review
-    wl = [r for r in blacklist_query("uid", uid)["records"]
-          if r["list"] == "white" and not r.get("expired")]
+    # 当前名单状态与历史事件的实际降档分开。保留失效记录，避免把“不适用”误当作“从未加白”。
+    bl = blacklist_query("uid", uid)
+    result["uid_blacklist"] = {
+        "hit": bl["hit"],
+        "records": [{k: r[k] for k in ("list", "expired", "inactive_reason", "expires_at", "scope") if k in r}
+                    for r in bl["records"]],
+    }
+    wl = [r for r in bl["records"] if r["list"] == "white" and not r.get("expired")]
     if wl:
-        result["whitelist"] = {"records": wl,
-                               "note": "白名单账号:行为规则已抑制,reject 级证据降档 review;"
-                                       "处置建议必须说明降档影响。"
-                                       "回答写「只降档不豁免」,不要写「免检」。"}
+        result["whitelist"] = {"records": wl, "note": WHITELIST_HINT}
 
     if mine:
         result["current_verdict"] = account_verdicts([uid], events)[uid]
@@ -148,6 +151,7 @@ def account_profile(uid: str):
         result["behavior_paths"] = feats.get("behavior")  # 序列签名,档案顶层直读
         # IP 质量:distinct_ip 是数量,这里是物种(家宽/基站/机房/代理)
         result["ip_types"] = ip_type_summary({e["ip"] for e in mine})
+        result["speak"] = PROFILE_HINT
         mon = account_monitor(uid)
         result["monitor"] = {k: mon[k] for k in
                              ("signal_types", "anomalous_windows", "shared_devices",

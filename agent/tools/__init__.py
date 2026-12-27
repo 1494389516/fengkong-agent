@@ -122,8 +122,11 @@ def schemas(*, strict: bool = False, pack: str = None) -> List[Dict[str, Any]]:
     allowed = _packs.tool_names(pack if pack is not None else _packs.current())
     out: List[Dict[str, Any]] = []
     from .capability import get_scope
+    from .ask_state import needs_order_details
     scope = get_scope()
     for name, t in _REGISTRY.items():
+        if name == "rule_eval" and needs_order_details():
+            continue
         if scope is not None and not scope.permits(name):
             continue
         if name not in allowed:
@@ -167,6 +170,11 @@ def dispatch(name: str, arguments: Dict[str, Any], *, projection: bool = True) -
         if effective_decision.outcome!='allow':raise PermissionError(effective_decision.reason_code)
         governance.record_effective_arguments(name, arguments)
         from . import ask_state
+        if projection and name in ("blacklist_query", "rule_eval"):
+            sc = ask_state.read_short_circuit(name, arguments)
+            if sc:
+                governance.record_failure(name, arguments, sc.get("error", "duplicate_list_read"))
+                return sc
         def _invoke():
             if name == "account_profile":
                 sc = ask_state.profile_short_circuit(arguments.get("uid") or "")
@@ -201,7 +209,7 @@ def dispatch(name: str, arguments: Dict[str, Any], *, projection: bool = True) -
             result = evidence_view(result)
         else:
             result = _cap(result)
-        ask_state.note_tool_result(name, result)
+        ask_state.note_tool_result(name, result, arguments)
         return ask_state.attach_speak(result)
     except Exception as e:  # noqa: BLE001
         governance.record_failure(name, arguments, type(e).__name__)
