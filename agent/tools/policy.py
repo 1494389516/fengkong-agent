@@ -23,6 +23,7 @@ import contextvars
 import hashlib
 import json
 import time
+from difflib import get_close_matches
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import tool
@@ -305,7 +306,7 @@ def apply_change(action: Dict, approved_by: str) -> Dict:
     parameters={
         "type": "object",
         "properties": {
-            "param": {"type": "string", "description": "阈值名,如 r002_max_gap_seconds;不认识的名字返回全部现值"},
+            "param": {"type": "string", "description": "阈值名,如 r002_max_gap_seconds;名字不对时返回相近的"},
         },
     },
 )
@@ -318,9 +319,10 @@ def policy_history(param: Optional[str] = None):
             policy = active_policy()
     else:
         policy = active_policy()
+    # 不返回全部:工具结果每层只留 30 个键,会截掉后面的规则权重
+    names = [param] if param in DEFAULTS else get_close_matches(param or "", DEFAULTS, n=10, cutoff=0)
     return {
-        **({"found": param in DEFAULTS,
-            "values": {k: policy[k] for k in ([param] if param in DEFAULTS else DEFAULTS)}} if param else {}),
+        **({"found": param in DEFAULTS, "values": {k: policy[k] for k in names}} if param else {}),
         "versions": [{k: v.get(k) for k in ("version", "effective_from", "approved_by", "note", "values")}
                      for v in versions],
         "active_version": policy["_version"],

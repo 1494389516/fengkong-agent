@@ -118,9 +118,12 @@ class ResultVisibilityTests(unittest.TestCase):
         (data / "thresholds.json").unlink()
         self.assertEqual(current("r002_max_gap_seconds"), {"r002_max_gap_seconds": 30})
         self.assertNotIn("values", tools.dispatch("policy_history", {}))
-        unknown = tools.dispatch("policy_history", {"param": "no_such_threshold"})
-        self.assertFalse(unknown["found"])
-        self.assertEqual(unknown["values"]["r002_max_gap_seconds"], 30)
+        for guess, name in (("r002_max_gap", "r002_max_gap_seconds"), ("r007_weights", "r007_weight"),
+                            ("combine_reject_weight", "combine_weight_reject")):
+            unknown = tools.dispatch("policy_history", {"param": guess})
+            self.assertFalse(unknown["found"])
+            self.assertIn(name, unknown["values"])
+            self.assertNotIn("_truncated", unknown["values"])
 
     def test_prompt_and_tool_schemas_stay_within_the_readiness_budget(self):
         from agent import tools
