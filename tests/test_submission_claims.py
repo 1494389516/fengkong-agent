@@ -1,5 +1,6 @@
 """An answer may only say a proposal was submitted when a tool call really queued one."""
 import copy
+import time
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -56,6 +57,11 @@ class UnnamedWriteTests(unittest.TestCase):
                      "现有证据不足，建议提交拉黑申请", "现有规则下须提交阈值提案", "现在需要你提交申请",
                      "现在提交申诉材料"):
             self.assertFalse(claims_submission(text), text)
+
+    def test_long_identifiers_do_not_stall_the_check(self):
+        started = time.monotonic()
+        self.assertFalse(claims_submission("我现在调用blacklist_add处理DEV_" + "a1" * 200 + "的拉黑申请"))
+        self.assertLess(time.monotonic() - started, 1)
 
     def test_blanket_graylist_request_only_gets_suggestions(self):
         self.assertFalse(capability.user_requests_write("跑一下灰名单巡检,该升黑的升黑,该出灰的出灰。"))
