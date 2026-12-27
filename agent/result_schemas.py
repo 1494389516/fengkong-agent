@@ -193,7 +193,7 @@ PUBLIC_NUMBERS = PUBLIC_NUMBERS | frozenset("""
  rel_change mismatch_rate realized_fpr_normal_wide share split_ratio coverage
  login order coupon_claim pass review reject normal fraud observe release promote_to_black
  cost cost_delta fn_cost fp_cost blocked_fraud_amount missed_fraud_amount
- accounts_checked accounts_evaluated acked_alarms acked_count age_days agree alarm_count
+ accounts_checked accounts_evaluated acked_alarms acked_count age_days agree appeal_id alarm_count
  alert_count analyst_overrides appeals_pending baseline_window benchmark_buckets bucket_count
  candidate_count changed_accounts changed_count checked compared counts current_window
  days_observed diff_count dwell_days entry_count errors escalated_count eval_count

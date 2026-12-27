@@ -58,6 +58,14 @@ class ResultVisibilityTests(unittest.TestCase):
         value = {"result": {"expected_loss": 7.0, "fp_cost": 1.0, "fn_cost": 5.0}}
         self.assertEqual(self.project("rule_mining", value), value)
 
+    def test_appeal_id_is_readable_only_as_a_number(self):
+        out = self.project("appeal_review", {"result": {"appeal_id": 2, "uid": "alice-9", "claim": "机主来电"}})
+        self.assertEqual(out["result"]["appeal_id"], 2)
+        self.assertRegex(out["result"]["uid"], r"^UID_")
+        self.assertRegex(out["result"]["claim"], r"^TEXT_")
+        out = self.project("appeal_review", {"result": {"appeal_id": "alice-9"}})
+        self.assertRegex(out["result"]["appeal_id"], r"^TEXT_")
+
     def test_threshold_sweep_rows_are_readable(self):
         value = {"rows": [{"value": 20, "f1": 0.9, "rule_hits_fraud": 3, "rule_hits_normal": 1}],
                  "best_by_f1": {"value": 20, "f1": 0.9}}
