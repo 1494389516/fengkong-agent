@@ -183,41 +183,57 @@ def _promises_exemption(plain: str) -> bool:
 ORDER_ANSWER = "新订单缺少实际金额，不能按历史订单判定。请提供本单金额、事件时间、设备和 IP。"
 
 
-_VERDICT = re.compile(r"pass|review|reject|放行|通过|拒绝|拦|人工|复核|审核", re.I)
+_VERDICT = re.compile(r"pass|review|reject|放行|通过|拒绝|拦|人工|复核|审核|命中|触发|R\d{3}", re.I)
+
+
+_REPLAY_IDS = {"uid": "账号", "device_id": "设备", "ip": "IP"}
 
 
 def _without_verdicts(answer: str) -> str:
-    """混问时删掉所有处置分句:模型措辞分不清说的是订单还是登录,登录判定由工具结果补回。"""
+    """混问时删掉所有处置和规则命中分句:模型措辞分不清说的是订单还是登录,登录判定由工具结果补回。"""
     clauses = re.split(r"(?<=[,，。！？!?;；\n])|(?=但|不过)", answer)
     return "".join(c for c in clauses if not _VERDICT.search(c)).strip().rstrip("，,")
 
 
-def _replay_lines(question: str) -> list:
+def _replay_lines(question: str, mask) -> list:
     """用户同时问到的登录等事件,判定只取本轮 rule_eval 的返回。"""
     lines = []
     for kind, label in NON_ORDER_TYPES.items():
         if label not in question:
             continue
         found = [r for r in dict.fromkeys(_REPLAYS.get()) if r[0] == kind]
-        for _, ts, action, rules, local in found:
-            when = "（%s UTC）" % time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(ts)) if ts and 0 < ts < 1e11 else ""
-            lines.append("%s事件试跑%s：判定 %s，%s。%s" % (
-                label, when, action, "命中 " + "、".join(rules) if rules else "未命中规则",
+        for _, ts, ids, current, version, action, rules, local, complete in found:
+            labels = ["%s %s" % (name, mask(key, value)) for (key, name), value
+                      in zip(_REPLAY_IDS.items(), ids) if value]
+            if ts and 0 < ts < 1e11:
+                labels.append(time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(ts)))
+            # 只写调用口径和工具返回的版本:默认口径用哪版策略还取决于签名包和是否带 ts。
+            labels.append("当前策略口径" if current else "默认口径")
+            if version is not None:
+                labels.append("策略版本 %s" % version)
+            if not complete:
+                lines.append("%s事件试跑（%s）：特征计算超出预算，规则没有跑完，不能给出判定；系统默认转人工。" % (
+                    label, "，".join(labels)))
+                continue
+            lines.append("%s事件试跑（%s）：判定 %s，%s。%s" % (
+                label, "，".join(labels), action, "命中 " + "、".join(rules) if rules else "未命中规则",
                 "这是本地规则结果，不是生产引擎判定。" if local else ""))
         if not found:
             lines.append("本轮没有%s事件的试跑结果，不能给出它的判定。" % label)
     return lines
 
 
-def checked_answer(question: str, answer: str) -> str:
-    """遇到矛盾承诺只说明规则，不用模型文字推断新事件处置。"""
+def checked_answer(question: str, answer: str, mask=lambda key, value: value) -> str:
+    """遇到矛盾承诺只说明规则，不用模型文字推断新事件处置。
+
+    mask(key, value) 把账号等标识符换成脱敏 token，回答会留在发给模型的历史里。"""
     plain = re.sub(r"""[\s*`_「」“”"']""", "", answer).lower()
     whitelist = "白名单" in question or "加白" in question
     missing = missing_order_amount(question) and re.search(r"判|处置|拦|放行|审核|风险", question)
     if not missing and not whitelist:
         return answer
     unsafe = whitelist and _promises_exemption(plain)
-    replays = _replay_lines(question) if missing else []
+    replays = _replay_lines(question, mask) if missing else []
     if replays and not unsafe:
         return "\n".join([ORDER_ANSWER] + replays + [_without_verdicts(answer)]).strip()
     if not missing and not unsafe:
@@ -254,8 +270,11 @@ def note_tool_result(name: str, result: Any, arguments=None) -> None:
         event = arguments["event"]
         if event.get("type") in NON_ORDER_TYPES:
             rules = sorted({h["rule_id"] for h in result.get("hits") or [] if isinstance(h, dict) and h.get("rule_id")})
-            _REPLAYS.set(_REPLAYS.get() + ((event["type"], event.get("ts"), result["action"], tuple(rules),
-                                            result.get("source") != "remote_engine"),))
+            _REPLAYS.set(_REPLAYS.get() + ((event["type"], event.get("ts"), tuple(event.get(k) for k in _REPLAY_IDS),
+                                            bool(arguments.get("use_current_policy")), result.get("policy_version"),
+                                            result["action"], tuple(rules),
+                                            result.get("source") != "remote_engine",
+                                            "FEATURE_COMPUTE_BUDGET_EXCEEDED" not in (result.get("reason_codes") or ())),))
     uids = []
     if name == "graph_relations":
         for c in result.get("components") or []:

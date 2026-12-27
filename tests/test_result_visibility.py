@@ -437,24 +437,60 @@ class ResultVisibilityTests(unittest.TestCase):
         self.assertNotIn("enum", tools._REGISTRY["rule_eval"]["parameters"]
                          ["properties"]["event"]["properties"]["type"])
         for reply in ("登录事件判定 pass。本单应当拦截。建议 reject。设备正常。", "登录事件因设备异常被拒绝。设备正常。",
-                      "登录事件命中 R002，最终判定为 reject。设备正常。", "本单缺金额，结合登录记录应拒绝。设备正常。",
+                      "登录事件命中 R002，最终判定为 reject。设备正常。", "登录触发了 R002。设备正常。", "本单缺金额，结合登录记录应拒绝。设备正常。",
                       "登录事件判定 pass，但本单需人工复核。设备正常。"):
             out = ask_state.checked_answer(question, reply)
-            self.assertIn("登录事件试跑：判定 pass，未命中规则", out)
+            self.assertIn("登录事件试跑（账号 u_1001，默认口径）：判定 pass，未命中规则", out)
             self.assertIn("本地规则", out)
             self.assertIn("设备正常", out)
             self.assertIn("请提供本单金额", out)
-            for word in ("拦截", "reject", "拒绝", "人工"):
+            for word in ("拦截", "reject", "拒绝", "人工", "R002"):
                 self.assertNotIn(word, out)
         self.assertIn("判定 pass", ask_state.checked_answer("白名单用户" + question, "直接放行"))
         ask_state.note_tool_result("rule_eval", {
             "action": "review", "source": "remote_engine", "hits": [{"rule_id": "R002", "reason": "张三"}]},
             {"event": {"uid": "u_1001", "type": "login", "ts": 86400}})
+        ask_state.note_tool_result("rule_eval", {
+            "action": "review", "source": "local_rules", "hits": [], "reason_codes": ["FEATURE_COMPUTE_BUDGET_EXCEEDED"]},
+            {"event": {"uid": "bob", "type": "login"}})
         out = ask_state.checked_answer(question, "设备正常。")
-        self.assertIn("登录事件试跑（1970-01-02 00:00:00 UTC）：判定 review，命中 R002。\n", out)
+        self.assertIn("（账号 bob，默认口径）：特征计算超出预算，规则没有跑完", out)
+        self.assertNotIn("（账号 bob，默认口径）：判定", out)
+        for uid, current in (("alice", False), ("alice", True), ("alice", True)):
+            ask_state.note_tool_result("rule_eval", {"action": "pass", "source": "remote_engine", "hits": []}, {
+                "event": {"uid": uid, "type": "login", "ts": 86400}, "use_current_policy": current})
+        tok = Tokenizer(salt="t")
+        out = ask_state.checked_answer(question, "设备正常。", lambda key, value: tok.tokenize_data(value, key))
+        self.assertNotIn("alice", out)
+        self.assertNotIn("u_1001", out)
+        out = tok.detokenize(out)
+        self.assertIn("（账号 u_1001，1970-01-02 00:00:00 UTC，默认口径）：判定 review，命中 R002。\n", out)
+        self.assertIn("（账号 alice，1970-01-02 00:00:00 UTC，默认口径）：判定 pass", out)
+        self.assertEqual(out.count("（账号 alice，1970-01-02 00:00:00 UTC，当前策略口径）：判定 pass"), 1)
         self.assertNotIn("张三", out)
         ask_state.end_ask()
         self.assertIn("没有登录事件的试跑结果", ask_state.checked_answer(question, "登录事件判定 pass。"))
+
+    def test_replay_answer_keeps_accounts_masked_in_history(self):
+        from types import SimpleNamespace
+        from agent.core import Agent
+        from tests.test_model_output_recovery import call, text
+        self.use_temp_data()
+        replies = iter([call('{"event": {"uid": "u_1001", "type": "login"}}', "rule_eval"),
+                        text("登录事件判定 reject。")])
+        client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(
+            create=lambda **_: SimpleNamespace(
+                choices=[SimpleNamespace(message=next(replies), finish_reason=None)],
+                usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5, total_tokens=15)))))
+        with mock.patch("agent.llm.load_config", return_value={"model": "stub"}), \
+                mock.patch("agent.llm.make_client", return_value=client), \
+                mock.patch.dict(os.environ, {"FK_PRIVACY": "1"}):
+            agent = Agent()
+            answer = agent.ask("u_1001 刚下了一笔大单，回放它刚才的登录事件判定。")
+        self.assertIn("登录事件试跑（账号 u_1001，默认口径，策略版本 3）：判定 pass", answer)
+        self.assertNotIn("reject", answer)
+        self.assertIn("登录事件试跑（账号 UID_", agent.messages[-1]["content"])
+        self.assertNotIn("u_1001", agent.messages[-1]["content"])
 
     def test_unsafe_whitelist_answers_fall_back_to_evidence_not_a_new_verdict(self):
         from agent.tools import ask_state
