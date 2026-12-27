@@ -459,13 +459,15 @@ class Agent:
                      and math.isfinite(scope.expires_at)
                      and scope.expires_at > time.time()
                      and isinstance(scope.capabilities, (tuple, list, frozenset))
-                     and all(isinstance(name, str) for name in scope.capabilities))
+                     and all(isinstance(name, str) for name in scope.capabilities)
+                     and isinstance(scope.levels, (tuple, list, frozenset))
+                     and all(isinstance(level, str) for level in scope.levels))
             if not valid:
                 self.reset()
                 self._scope_identity = None
                 raise PermissionError("missing or expired request scope identity")
         identity = (scope.principal, scope.tenant, scope.dataset,
-                    tuple(sorted(scope.capabilities)), scope.expires_at) if scope else None
+                    tuple(sorted(scope.capabilities)), tuple(sorted(scope.levels)), scope.expires_at) if scope else None
         if getattr(self, "_scope_identity", None) != identity:
             self.reset()
         self._scope_identity = identity

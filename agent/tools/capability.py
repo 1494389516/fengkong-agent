@@ -36,18 +36,28 @@ from .datasource import data_dir
 # 调查题主动 blacklist_add 曾把待审批队列按团伙数灌满,审批只挡生效不挡提案。
 _current_user_text: ContextVar[str] = ContextVar("fk_user_text", default="")
 
+_GRANTABLE_LEVELS = frozenset(("read", "simulate", "propose", "execute"))
+
+
 @dataclass(frozen=True)
 class RequestScope:
-    """Server-issued authorization, never populated from model tool arguments."""
+    """Server-issued authorization, never populated from model tool arguments.
+
+    capabilities grants tools by name; levels grants every tool of a grantable level.
+    """
     principal: str
     tenant: str
     dataset: str
     capabilities: tuple
     expires_at: float
+    levels: tuple = ()
 
     def permits(self, name):
+        level = level_of(name)
         return (bool(self.principal and self.tenant and self.dataset)
-                and self.expires_at > time.time() and name in self.capabilities)
+                and self.expires_at > time.time()
+                and (name in self.capabilities
+                     or (level in _GRANTABLE_LEVELS and level in self.levels)))
 
     def snapshot(self):
         return asdict(self)
