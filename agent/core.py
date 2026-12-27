@@ -35,6 +35,9 @@ MAX_TOOL_ROUNDS = 8
 #   缓存命中率来调:裁剪会改动历史中段,打断 DeepSeek 缓存前缀,反而可能增加 miss 成本。
 TOOL_KEEP_TURNS = 2
 TRIM_PLACEHOLDER = "[已裁剪:早期工具结果,结论已并入后续分析]"
+# 模型还没看过就放不下的结果:不能声称结论已被吸收。
+UNREAD_PLACEHOLDER = "[未读:结果放不下,未展示。需要时缩小范围重查,否则写明缺口]"
+_PLACEHOLDERS = (TRIM_PLACEHOLDER, UNREAD_PLACEHOLDER)
 
 # ⑤ checkpoint 摘要:每积累 N 次 ask 压缩一次旧历史。0 = 关闭(默认)。
 #   仅当"必须跨案例保留记忆、又不能 reset"时才开;否则优先用 ③ reset,更便宜也更缓存友好。
@@ -290,7 +293,7 @@ class Agent:
             return
         cutoff = user_pos[-TOOL_KEEP_TURNS]  # 这个位置之前的 tool 消息全部裁剪
         for m in self.messages[:cutoff]:
-            if m["role"] == "tool" and m["content"] != TRIM_PLACEHOLDER:
+            if m["role"] == "tool" and m["content"] not in _PLACEHOLDERS:
                 m["content"] = TRIM_PLACEHOLDER
 
     # ⑥ 上下文粗估,按字符类分档:CJK ~0.7 token/字,其余 ~0.25 token/字。
@@ -363,17 +366,64 @@ class Agent:
         return True
 
     # ⑥ 当前轮兜底:单轮内 tool 结果自身撑爆上下文时,checkpoint 压不动(全在
-    #   最后一个用户轮之后),这里把当前轮除最近一条外的 tool 结果降级为占位符。
+    #   最后一个用户轮之后),这里把 tool 结果降级为占位符。先裁模型看过的;
+    #   仍超限再从最大的未读结果裁起,裁到放得下为止。至少保留一条。
     #   只改 content、保留配对结构,不破坏 assistant.tool_calls/tool 契约。
     #   返回是否有改动。
-    def _force_trim_current_turn(self) -> bool:
+    def _force_trim_current_turn(self, budget: int, extra: Sequence[Dict] = ()) -> bool:
         live = [i for i, m in enumerate(self.messages)
-                if m["role"] == "tool" and m["content"] != TRIM_PLACEHOLDER]
+                if m["role"] == "tool" and m["content"] not in _PLACEHOLDERS]
         if len(live) <= 1:  # 只剩一条工具结果,再压就没数据可用了
             return False
-        for i in live[:-1]:  # 保留最近一条
+        # 最后一条 assistant 消息之后的结果还没有发给模型,或没有得到有效回复。
+        last_reply = max((i for i, m in enumerate(self.messages)
+                          if m["role"] == "assistant"), default=-1)
+        unread = [i for i in live if i > last_reply]
+        read = [i for i in live if i < last_reply]
+        if not unread:
+            read.pop()  # 保留最近一条
+        for i in read:
             self.messages[i]["content"] = TRIM_PLACEHOLDER
-        return True
+        changed = bool(read)
+        unread.sort(key=lambda i: self._estimate_tokens([self.messages[i]]), reverse=True)
+        for i in unread[:-1]:
+            if self._request_fits(budget, extra):
+                break
+            marked = {**self.messages[i], "content": UNREAD_PLACEHOLDER}
+            if self._estimate_tokens([marked]) >= self._estimate_tokens([self.messages[i]]):
+                break  # 剩下的结果都不比占位符长,再换只会更大
+            self.messages[i] = marked
+            changed = True
+        return changed
+
+    def _request_fits(self, budget: int, extra: Sequence[Dict]) -> bool:
+        """上下文、单案例和调查任务三个上限都放得下这次请求和完整输出。"""
+        messages = [*self.messages, *extra]
+        if self._estimate_tokens(messages) > budget:
+            return False
+        request_tools = tools.schemas(strict=getattr(self, "strict_mode", False), pack=self._effective_pack())
+        wanted = getattr(self, "max_response_tokens", MAX_RESPONSE_TOKENS)
+        try:
+            estimate, max_output = self._case_request_limit(messages, request_tools, wanted)
+            if request_tools and self._is_last_affordable_call(estimate, wanted):
+                # 发送前还会附上作答提示,提示不能挤占输出。
+                messages.append({"role": "user", "content": _LAST_CALL_HINT})
+                max_output = self._case_request_limit(messages, request_tools, wanted)[1]
+            if max_output < wanted:
+                return False
+        except PermissionError:
+            return False
+        from .tools.capability import investigation_state
+        task = investigation_state()
+        return task is None or (task["snapshot"]["budget"]["max_tokens"] - task["tokens"]
+                                >= self._prompt_bound(messages, request_tools) + wanted)
+
+    @staticmethod
+    def _prompt_bound(messages: Sequence[Dict], request_tools: Sequence[Dict]) -> int:
+        # UTF-8 bytes plus envelope overhead upper-bounds ordinary BPE
+        # input tokens without depending on a provider-specific tokenizer.
+        encoded = json.dumps({"messages": messages, "tools": request_tools}, ensure_ascii=False).encode("utf-8")
+        return len(encoded) + 128 * (len(messages) + len(request_tools) + 1)
 
     def _enforce_context_budget(self, *, allow_checkpoint: bool, on_notice=None,
                                 extra: Sequence[Dict] = ()) -> bool:
@@ -383,7 +433,7 @@ class Agent:
             return False
         compacted = self._checkpoint_now() if allow_checkpoint else False
         if self._estimate_context_tokens(extra) > budget:
-            compacted = self._force_trim_current_turn() or compacted
+            compacted = self._force_trim_current_turn(budget, extra) or compacted
         if self._estimate_context_tokens(extra) > budget:
             raise PermissionError("message context token budget exceeded before LLM request")
         if compacted and on_notice:
@@ -559,10 +609,7 @@ class Agent:
                         pass
             extra = {"max_tokens": max_output}
             if task is not None:
-                # UTF-8 bytes plus envelope overhead upper-bounds ordinary BPE
-                # input tokens without depending on a provider-specific tokenizer.
-                encoded = json.dumps({"messages": messages, "tools": request_tools}, ensure_ascii=False).encode("utf-8")
-                prompt_bound = len(encoded) + 128 * (len(messages) + len(request_tools) + 1)
+                prompt_bound = self._prompt_bound(messages, request_tools)
                 remaining = task['snapshot']['budget']['max_tokens'] - task['tokens']
                 if remaining <= prompt_bound:
                     raise PermissionError("investigation token budget exhausted before LLM request")

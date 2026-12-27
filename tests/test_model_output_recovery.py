@@ -200,6 +200,111 @@ class ModelOutputRecoveryTests(unittest.TestCase):
         request, _ = self.summarize(["首条证据"] + ["a" * 490] * 9)
         self.assertIn("首条证据", request["messages"][1]["content"])
 
+    def compact(self, rounds, fits):
+        """每轮是一批并行工具结果;上限刚好放得下 fits 时,返回压缩后的工具结果。"""
+        agent = self.ask(text("好"))[3]
+
+        def history(batches):
+            messages = [agent.messages[0], {"role": "user", "content": "查一下"}]
+            for batch in batches:
+                messages.append({"role": "assistant", "content": None, "tool_calls": []})
+                messages += [{"role": "tool", "tool_call_id": "c", "content": c} for c in batch]
+            return messages
+
+        agent.context_token_budget = agent._estimate_tokens(history(fits))
+        agent.messages = history(rounds)
+        self.assertTrue(agent._enforce_context_budget(allow_checkpoint=False))
+        self.assertLessEqual(agent._estimate_context_tokens(), agent.context_token_budget)
+        agent._trim_tool_messages()
+        return agent, [m["content"] for m in agent.messages if m["role"] == "tool"]
+
+    def test_compaction_drops_read_results_before_unread_ones(self):
+        batch = ["b" * 4000, "c" * 4000]
+        _, kept = self.compact([["a" * 4000], batch], [[core.TRIM_PLACEHOLDER], batch])
+        self.assertEqual(kept, [core.TRIM_PLACEHOLDER, *batch])
+
+    def test_unread_results_that_do_not_fit_are_marked_unread(self):
+        small = ["b" * 400, "c" * 400]
+        after = [small[0], core.UNREAD_PLACEHOLDER, small[1]]
+        agent, kept = self.compact([[small[0], "a" * 8000, small[1]]], [after])
+        self.assertEqual(kept, after)
+        # 之后按轮次裁剪时,也不能改称“结论已并入”。
+        for _ in range(core.TOOL_KEEP_TURNS):
+            agent.messages += [{"role": "assistant", "content": "好"}, {"role": "user", "content": "继续"}]
+        agent._trim_tool_messages()
+        self.assertEqual([m["content"] for m in agent.messages if m["role"] == "tool"],
+                         [core.TRIM_PLACEHOLDER, core.UNREAD_PLACEHOLDER, core.TRIM_PLACEHOLDER])
+
+    def test_unread_results_are_dropped_until_the_case_or_task_can_pay(self):
+        def over_context():
+            agent = self.ask(text("好"))[3]
+            agent.messages += [{"role": "assistant", "content": None, "tool_calls": []}]
+            agent.messages += [{"role": "tool", "tool_call_id": "c", "content": c * n}
+                               for c, n in (("a", 8000), ("b", 7000), ("c", 6000))]
+            agent.context_token_budget = agent._estimate_context_tokens() - 500
+            return agent
+
+        def kept(agent):
+            agent._enforce_context_budget(allow_checkpoint=False)
+            return [m["content"][0] for m in agent.messages if m["role"] == "tool"]
+
+        self.assertEqual(kept(over_context()), ["[", "b", "c"])
+        agent = over_context()
+        tools = core.tools.schemas(pack=agent._effective_pack())
+        one_left = agent.messages[:-3] + [
+            {"role": "tool", "tool_call_id": "c", "content": c}
+            for c in (core.UNREAD_PLACEHOLDER, core.UNREAD_PLACEHOLDER, "c" * 6000)]
+        room = agent.max_response_tokens
+        agent.case_token_budget = agent._case_tokens + agent._case_request_limit(one_left, tools, 1)[0] + room
+        self.assertEqual(kept(agent), ["[", "[", "c"])
+        task = {"tokens": 0, "snapshot": {"budget": {"max_tokens": agent._prompt_bound(one_left, tools) + room}}}
+        with mock.patch("agent.tools.capability.investigation_state", return_value=task):
+            self.assertEqual(kept(over_context()), ["[", "[", "c"])
+
+    def test_compaction_leaves_room_for_the_last_call_hint(self):
+        hint = [{"role": "user", "content": core._LAST_CALL_HINT}]
+        for limit in ("case", "task"):
+            for reserved, expected in (([], ["[", "[", "c"]), (hint, ["[", "b", "c"])):
+                with self.subTest(limit=limit, hint_fits=bool(reserved)):
+                    agent = self.ask(text("好"))[3]
+                    head = agent.messages + [{"role": "assistant", "content": None, "tool_calls": []}]
+                    results = [{"role": "tool", "tool_call_id": "c", "content": c}
+                               for c in ("a" * 8000, "b" * 7000, "c" * 6000)]
+                    agent.messages = head + results
+                    agent.context_token_budget = agent._estimate_context_tokens() - 500
+                    fits = head + [{**results[0], "content": core.UNREAD_PLACEHOLDER}] + results[1:] + reserved
+                    tools = core.tools.schemas(pack=agent._effective_pack())
+                    room = agent.max_response_tokens
+                    task = None
+                    if limit == "case":
+                        agent.case_token_budget = (agent._case_tokens + room
+                                                   + agent._case_request_limit(fits, tools, 1)[0])
+                    else:
+                        task = {"tokens": 0, "snapshot": {"budget": {
+                            "max_tokens": agent._prompt_bound(fits, tools) + room}}}
+                    with mock.patch("agent.tools.capability.investigation_state", return_value=task), \
+                            mock.patch.object(Agent, "_is_last_affordable_call", return_value=True):
+                        agent._enforce_context_budget(allow_checkpoint=False)
+                    self.assertEqual([m["content"][0] for m in agent.messages if m["role"] == "tool"], expected)
+
+    def test_unread_marker_never_replaces_a_shorter_result(self):
+        agent = self.ask(text("好"))[3]
+        agent.messages += [{"role": "assistant", "content": None, "tool_calls": []}]
+        agent.messages += [{"role": "tool", "tool_call_id": "c", "content": c} for c in ('{"n":1}', '{"n":2}')]
+        agent.context_token_budget = agent._estimate_context_tokens() - 1
+        with self.assertRaisesRegex(PermissionError, "context token budget"):
+            agent._enforce_context_budget(allow_checkpoint=False)
+        self.assertEqual([m["content"] for m in agent.messages[-2:]], ['{"n":1}', '{"n":2}'])
+
+    def test_compaction_keeps_the_latest_result_when_all_are_read(self):
+        agent = self.ask(text("好"))[3]
+        agent.messages += [{"role": "tool", "tool_call_id": "c", "content": c * 4000} for c in "ab"]
+        agent.messages += [{"role": "assistant", "content": "结论"}, {"role": "user", "content": "继续"}]
+        agent.context_token_budget = agent._estimate_context_tokens() - 500
+        self.assertTrue(agent._enforce_context_budget(allow_checkpoint=False))
+        self.assertEqual([m["content"] for m in agent.messages if m["role"] == "tool"],
+                         [core.TRIM_PLACEHOLDER, "b" * 4000])
+
     def test_retry_messages_count_toward_the_context_limit(self):
         base = self.ask(text("好"))[3]
         limit = base._estimate_context_tokens() + 100
