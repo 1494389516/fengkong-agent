@@ -51,6 +51,7 @@ def _role_agent(base, factory, role, scope):
     agent._step_prefix = role + ':'
     agent._run_ledger, agent._case_id = base._run_ledger, base._case_id
     agent._tok, agent._privacy = base._tok, base._privacy
+    agent._case_tokens = base._case_tokens
     # Taint seen by one role must keep restricting the next.
     agent._trajectory = base._trajectory
     return agent
@@ -65,6 +66,7 @@ def investigate(base, factory, prompt, scope):
         role_scope = replace(scope, capabilities=tuple(t for t in scope.capabilities if t in tools))
         agent = _role_agent(base, factory, role, role_scope)
         answer = agent.ask(text, scope=role_scope)
+        base._case_tokens = agent._case_tokens
         base._trajectory = agent._trajectory
         # Hand over the tokenized message, so identifiers stay masked in the next prompt.
         last = agent.messages[-1]

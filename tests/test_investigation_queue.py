@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from agent import case_review, investigation_worker, investigations
+from agent.core import Agent
 from agent.run_ledger import AmbiguousExternalCall
 from agent.tenancy import authenticate
 
@@ -249,6 +250,16 @@ class InvestigationQueueTests(unittest.TestCase):
                         self.assertRaises(AmbiguousExternalCall):
                     investigations.run_task(task_id, self.worker)
                 client.chat.completions.create.assert_not_called()
+
+    def test_roles_share_the_configured_case_token_cap(self):
+        seen = []
+        limit = Agent._case_request_limit
+        def spy(agent, *args):
+            seen.append(agent._case_tokens)
+            return limit(agent, *args)
+        with mock.patch.object(Agent, "_case_request_limit", spy):
+            self.investigate([self.report("a"), self.report("b"), self.report("c")], FK_INVESTIGATION_AGENTS="3")
+        self.assertEqual(seen, [0, 120, 240])
 
     def test_synthesis_cannot_call_tools(self):
         replies = [self.report("a"), self.report("b"), ("feature_stats", {}), self.report("FINAL")]
