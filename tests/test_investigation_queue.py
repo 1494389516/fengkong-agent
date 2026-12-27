@@ -341,6 +341,14 @@ class InvestigationQueueTests(unittest.TestCase):
         run.assert_not_called()
         self.assertEqual(self.task("case")[0], "queued")
 
+    def test_watch_does_not_pause_between_handoff_and_ready_task(self):
+        events = [{"event": kind} for kind in ("needs_human", "completed", "idle")]
+        with mock.patch.object(investigation_worker, "step", side_effect=events) as step, \
+                mock.patch.object(investigation_worker.time, "sleep") as sleep, mock.patch("builtins.print"):
+            investigation_worker.watch(lambda: self.worker, 300, once=True)
+        self.assertEqual(step.call_count, 3)
+        sleep.assert_not_called()
+
     def test_watch_drains_queue_and_survives_a_failed_task(self):
         self.add("bad")
         self.add("good")

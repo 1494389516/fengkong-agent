@@ -51,7 +51,7 @@ def watch(authenticate_worker, interval, *, once=False):
             delay = min(max(delay*2, 10), 300)
         else:
             delay = interval
-        if result['event'] not in ('completed', 'superseded'):
+        if result['event'] not in ('completed', 'needs_human', 'superseded'):
             time.sleep(delay)
 
 
