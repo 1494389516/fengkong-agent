@@ -367,15 +367,19 @@ class Agent:
                 if not self._summary_affordable("\n".join(restored), cut, max_summary):
                     break
                 lines = restored
-        if has_previous:  # 完整旧摘要多占的案例预算由最早的对话让出,给当前轮留足作答空间
-            for start in range(1, len(lines) + 1):
-                kept = [lines[0], *lines[start:]]
-                if self._summary_affordable("\n".join(kept), cut, max_summary):
-                    lines = kept
-                    break
         head = (lines.pop(0) + "\n")[:SUMMARY_INPUT_CHARS] if has_previous else ""
         convo = "\n".join(lines)
         convo = convo[max(0, len(head) + len(convo) - SUMMARY_INPUT_CHARS):]
+        # 完整旧摘要多占的案例预算由最早的对话让出,给当前轮留足作答空间;全让出也不够就不让。
+        if head and self._summary_affordable(head, cut, max_summary):
+            low, high = 0, len(convo)
+            while low < high:
+                start = (low + high) // 2
+                if self._summary_affordable(head + convo[start:], cut, max_summary):
+                    high = start
+                else:
+                    low = start + 1
+            convo = convo[low:]
         summary_messages = self._summary_messages(head + convo)
         # 摘要请求本身超限时才从最早处裁剪,旧摘要最后才裁;能放下就完整保留。
         budget = getattr(self, "context_token_budget", CONTEXT_EST_TOKEN_BUDGET)

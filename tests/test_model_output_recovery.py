@@ -223,6 +223,17 @@ class ModelOutputRecoveryTests(unittest.TestCase):
                     self.assertIn(previous, convo)
                     self.assertTrue(convo.endswith("最新结论"))
 
+    def test_second_summary_fills_the_input_cap_with_partial_dialogue(self):
+        agent = self.ask(text("好"))[3]
+        agent.messages[1:] = [{"role": "assistant", "content": "【历史摘要】\n" + "要" * 900}] + [
+            {"role": "assistant", "content": "论" * 500} for _ in range(40)] + [{"role": "user", "content": "继续"}]
+        create = mock.Mock(return_value=SimpleNamespace(
+            choices=[SimpleNamespace(message=text("摘要"))],
+            usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5, total_tokens=15)))
+        agent.client.chat.completions.create = create
+        self.assertTrue(agent._checkpoint_now())
+        self.assertEqual(len(create.call_args.kwargs["messages"][1]["content"]), core.SUMMARY_INPUT_CHARS)
+
     def test_second_summary_drops_old_dialogue_to_leave_room_for_the_answer(self):
         agent = self.ask(text("好"))[3]
         previous = "【历史摘要】\n" + "要" * 900 + "关键账号"
