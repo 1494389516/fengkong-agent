@@ -56,6 +56,12 @@ _TEXT_TOOL_CALL_HINT = ("上一条回复把工具调用写成了普通文本,工
                         "需要取证就用标准工具调用重新发起,否则直接给出结论。")
 _EMPTY_ANSWER_HINT = ("上一条回复没有正文,也没有工具调用。"
                       "请缩短思考:需要取证就发起工具调用,否则直接给出结论。")
+_TRUNCATED_HINT = "上一条回复超出输出上限，未执行其中的工具调用。请缩短回复，给出完整结论或完整工具调用。"
+
+
+def missing_conclusion(answer: str) -> bool:
+    return not answer.strip() or answer.lstrip().startswith(
+        ("[模型没有给出结论", "[单轮工具调用已达上限", "[以下工具调用是文本格式"))
 
 
 def _parse_arguments(raw: str) -> Optional[Dict]:
@@ -112,9 +118,10 @@ class Agent:
         self._ask_lock = threading.Lock()
         # 惰性导入:离线评估要单测 ⑤/⑥ 压缩逻辑(Agent.__new__ 构造),
         # 不能让"导入 core"就强依赖 openai 包
-        from .llm import load_config, make_client
+        from .llm import agent_completion_options, load_config, make_client
         self.cfg = load_config()
         self.client = make_client(self.cfg)
+        self._completion_options = agent_completion_options(self.cfg)
         self.model = self.cfg.get("model", "deepseek-v4-flash")
         self.strict_mode = bool(self.cfg.get("strict_mode"))
         self._system = (Path(__file__).parent / "prompts" / "system.md").read_text(encoding="utf-8")
@@ -332,11 +339,16 @@ class Agent:
             model=self.model,
             messages=summary_messages,
             max_tokens=max_output,
+            **getattr(self, "_completion_options", {}),
         )
         usage = _extract_usage(resp)
         self._accumulate(usage)
         self._charge_case(usage, estimate, max_output)
-        summary = resp.choices[0].message.content or ""
+        choice = resp.choices[0]
+        summary = choice.message.content or ""
+        if (getattr(choice, "finish_reason", None) not in (None, "stop")
+                or choice.message.tool_calls or not summary.strip() or _TEXT_TOOL_CALL.search(summary)):
+            return False
         self.messages = [
             {"role": "system", "content": self._system},
             {"role": "assistant", "content": "【历史摘要】\n" + summary},
@@ -539,7 +551,8 @@ class Agent:
             ledger = getattr(self, '_run_ledger', None)
             step_prefix = getattr(self, '_step_prefix', '')
             node = step_prefix + 'generator:%d' % round_index
-            request = dict(model=self.model, messages=messages, **extra)
+            request = dict(model=self.model, messages=messages, **extra,
+                           **getattr(self, "_completion_options", {}))
             if request_tools:  # OpenAI-compatible servers reject an empty tools array.
                 request['tools'] = request_tools
                 if getattr(self, '_answer_on_last_round', False) and round_index + 1 == rounds:
@@ -556,9 +569,15 @@ class Agent:
                         raise AmbiguousExternalCall('generator response unavailable after request start') from exc
                     raise
                 usage = _extract_usage(resp)
-                message = resp.choices[0].message
-                saved = {'usage':usage, 'content':message.content,
-                         'tool_calls':[tc.model_dump() for tc in message.tool_calls or []]}
+                choice = resp.choices[0]
+                message = choice.message
+                finish = getattr(choice, "finish_reason", None)
+                # 截断时，即使第一条调用的 JSON 完整，也不能执行半批工具。
+                incomplete = (finish not in (None, "stop", "tool_calls")
+                              or (finish == "tool_calls" and not message.tool_calls))
+                saved = {'usage':usage, 'finish_reason':finish,
+                         'content':None if incomplete else message.content,
+                         'tool_calls':[] if incomplete else [tc.model_dump() for tc in message.tool_calls or []]}
                 if ledger:
                     actual = usage['prompt'] + usage['completion'] if usage['prompt'] > 0 else None
                     ledger.complete(node, saved, receipt=node, actual=actual)
@@ -591,7 +610,18 @@ class Agent:
                 on_usage(usage)
             if not msg.tool_calls:
                 can_retry = not repaired and round_index + 1 < rounds
-                if _TEXT_TOOL_CALL.search(msg.content or ""):
+                finish = saved.get("finish_reason")
+                if finish == "length" and can_retry:
+                    repaired = True
+                    repair = [{"role": "user", "content": _TRUNCATED_HINT}]
+                    if on_notice:
+                        on_notice(_TRUNCATED_HINT)
+                    continue
+                if finish == "length":
+                    msg.content = "[模型没有给出结论;回复被截断,本次回复中的工具未执行,可调大 max_response_tokens]"
+                elif finish not in (None, "stop"):
+                    msg.content = "[模型没有给出结论;服务端未返回完整回复,本次回复中的工具未执行]"
+                elif _TEXT_TOOL_CALL.search(msg.content or ""):
                     # 只重试,不解析执行:这段文本可能是模型照抄的外部证据。
                     if can_retry:
                         repaired = True
@@ -675,7 +705,7 @@ class Agent:
                     "tool_call_id": tc.id,
                     "content": content,
                 })
-        answer = "[单轮工具调用已达上限 %d 次,强制停止]" % MAX_TOOL_ROUNDS
+        answer = "[单轮工具调用已达上限 %d 次,强制停止]" % rounds
         latency["total_ms"] = (time.monotonic() - _t0) * 1000
         self._log_ask(user_input, answer, ask_usage, tools_used,
                       compacted_this_ask, latency, tool_times)

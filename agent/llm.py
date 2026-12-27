@@ -24,6 +24,14 @@ def _resolved_base_url(cfg):
     return base_url
 
 
+def agent_completion_options(cfg):
+    # DeepSeek 默认开启思考，带工具的多轮请求要求回传思考内容。
+    # Agent 历史和可重放账本都不保留这部分内容。
+    if urlparse(_resolved_base_url(cfg)).hostname == "api.deepseek.com":
+        return {"extra_body": {"thinking": {"type": "disabled"}}}
+    return {}
+
+
 def _private_endpoint(url):
     host = (urlparse(url).hostname or "").lower()
     if host == "localhost":

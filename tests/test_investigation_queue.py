@@ -279,6 +279,37 @@ class InvestigationQueueTests(unittest.TestCase):
         self.assertEqual((outcome["event"], result["investigation_agents"], len(requests)), ("completed", 1, 1))
         self.assertNotIn("agent_drafts", result)
 
+    def test_no_conclusion_goes_to_review_instead_of_success_or_paid_retry(self):
+        outcome, result, requests = self.investigate(["", ""])
+        task_id = outcome["task_id"]
+        self.assertEqual(outcome["event"], "needs_human")
+        self.assertEqual(self.task(task_id), ("needs_human", result))
+        self.assertEqual(result["reason"], "invalid_report")
+        self.assertIsNone(result["summary"])
+        self.assertEqual(result["budget_used"]["tokens"], 240)
+        self.assertEqual(len(requests), 2)
+        self.assertIsNone(investigations.claim_next(self.worker))
+        status = self.db().execute("SELECT status FROM investigation_runs WHERE task_id=?", (task_id,)).fetchone()
+        self.assertEqual(status, ("needs_human",))
+        item = case_review.detail(self.reviewer, task_id)
+        review = case_review.review(self.reviewer, {
+            "task_id": task_id, "result_digest": item["result_digest"], "verdict": "insufficient",
+            "note": "no model report", "matures_at": 0, "request_id": "r1"})
+        self.assertFalse(review["production_action_authorized"])
+
+    def test_malformed_report_keeps_audit_but_is_not_a_completed_investigation(self):
+        outcome, result, _ = self.investigate(['{"verdict":"needs_review"}'])
+        self.assertEqual(outcome["event"], "needs_human")
+        self.assertEqual(result["claim_evidence_audit"]["status"], "invalid_report")
+        self.assertFalse(result["production_action_authorized"])
+
+    def test_missing_draft_stops_before_synthesis(self):
+        replies = [self.report("a"), "", "", self.report("FINAL")]
+        outcome, result, requests = self.investigate(replies, FK_INVESTIGATION_AGENTS="3")
+        self.assertEqual(outcome["event"], "needs_human")
+        self.assertEqual(len(requests), 3)
+        self.assertIsNone(result["investigation_report"])
+
     def test_model_check_uses_the_completion_endpoint(self):
         client = mock.Mock()
         client.with_options.return_value = client
@@ -310,6 +341,14 @@ class InvestigationQueueTests(unittest.TestCase):
         run.assert_not_called()
         self.assertEqual(self.task("case")[0], "queued")
 
+    def test_watch_does_not_pause_between_handoff_and_ready_task(self):
+        events = [{"event": kind} for kind in ("needs_human", "completed", "idle")]
+        with mock.patch.object(investigation_worker, "step", side_effect=events) as step, \
+                mock.patch.object(investigation_worker.time, "sleep") as sleep, mock.patch("builtins.print"):
+            investigation_worker.watch(lambda: self.worker, 300, once=True)
+        self.assertEqual(step.call_count, 3)
+        sleep.assert_not_called()
+
     def test_watch_drains_queue_and_survives_a_failed_task(self):
         self.add("bad")
         self.add("good")
@@ -323,6 +362,7 @@ class InvestigationQueueTests(unittest.TestCase):
             db.commit()
             if failed:
                 raise ValueError("boom")
+            return {"status": "success"}
         with mock.patch.object(investigation_worker, "run_task", side_effect=run) as calls, \
                 mock.patch.object(investigation_worker, "check_model"), \
                 mock.patch.object(investigation_worker.time, "sleep"), mock.patch("builtins.print"):

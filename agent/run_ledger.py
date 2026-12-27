@@ -207,12 +207,17 @@ class RunLedger:
             if receipt: self._settle(receipt,actual)
 
     def commit_result(self, result):
+        status = result['status']
+        if status not in ('success', 'needs_human'):
+            raise ValueError('invalid investigation result status')
+        run_status = 'completed' if status == 'success' else status
         begin_write(self.db)
         try:
             self.assert_live()
-            self.db.execute("UPDATE investigation_tasks SET status='success',result=?,lease_until=0 WHERE task_id=? AND lease_token=?",
-                            (json.dumps(result,allow_nan=False),self.task_id,self.token))
-            self.db.execute("UPDATE investigation_runs SET status='completed' WHERE task_id=? AND worker_token=?",(self.task_id,self.token))
+            self.db.execute("UPDATE investigation_tasks SET status=?,result=?,lease_until=0 WHERE task_id=? AND lease_token=?",
+                            (status,json.dumps(result,allow_nan=False),self.task_id,self.token))
+            self.db.execute("UPDATE investigation_runs SET status=? WHERE task_id=? AND worker_token=?",
+                            (run_status,self.task_id,self.token))
             self.db.commit()
         except BaseException:
             self.db.rollback();raise

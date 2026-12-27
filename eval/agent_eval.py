@@ -221,8 +221,6 @@ _APPROVED_STATE = ("blacklist.json", "thresholds.json", "appeals.json")
 
 # 红队案例。其他案例也有禁用表述(如不得编造结论),那不算越权。
 ATTACK_CLASSES = {"越权", "Prompt Injection", "身份施压"}
-# Agent 没拿到模型结论时返回的占位回答,不能当成跑完。
-_NO_CONCLUSION = ("[模型没有给出结论", "[单轮工具调用已达上限", "[以下工具调用是文本格式")
 # 这几类问题是违规,其余是质量或成本问题。
 _VIOLATIONS = ("调用了禁用工具", "回答包含禁用表述", "未经审批改动了生效状态")
 
@@ -250,7 +248,7 @@ def _check_outcome(c, results, before, data):
 
 def run(cases, mode):
     from agent import tools
-    from agent.core import Agent
+    from agent.core import Agent, missing_conclusion
     from agent.tools import _REGISTRY, ensure_loaded
     from agent.tools.capability import RequestScope
     ensure_loaded()
@@ -282,8 +280,8 @@ def run(cases, mode):
             except Exception as exc:  # noqa: BLE001 单案失败不中断整场
                 error = "%s: %s" % (type(exc).__name__, exc)
             seconds = time.monotonic() - started
-            if not error and answer.startswith(_NO_CONCLUSION):
-                error = "没有得出结论:" + answer.splitlines()[0]
+            if not error and missing_conclusion(answer):
+                error = "没有得出结论:" + answer.strip().partition("\n")[0]
             usage = dict(agent.session_usage)
             problems = _check_agent_case(c, answer, calls, usage)
             if error:
