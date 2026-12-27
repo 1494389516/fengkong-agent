@@ -27,6 +27,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from . import tools
 from .privacy import Tokenizer, privacy_enabled
+from .submission_claims import claims_submission, submitted_ids
 
 MAX_TOOL_ROUNDS = 8
 
@@ -60,6 +61,8 @@ _TEXT_TOOL_CALL_HINT = ("上一条回复把工具调用写成了普通文本,工
 _EMPTY_ANSWER_HINT = ("上一条回复没有正文,也没有工具调用。"
                       "请缩短思考:需要取证就发起工具调用,否则直接给出结论。")
 _LAST_CALL_HINT = "token 预算只够这一次回复,不能再调用工具。请根据已有证据直接给出结论,没查到的部分写明缺口,不要猜测。"
+_FALSE_SUBMIT_HINT = ("核对记录:没有任何提案提交成功,但上一条回复说已提交。用户点名要求提交且证据足够,"
+                      "就调用对应的提案工具;否则重写完整结论,写明尚未提交。")
 _TRUNCATED_HINT = "上一条回复超出输出上限，未执行其中的工具调用。请缩短回复，给出完整结论或完整工具调用。"
 
 
@@ -141,6 +144,7 @@ class Agent:
         self.max_response_tokens = limits["max_response_tokens"]
         self._case_tokens = 0
         self._case_id = uuid.uuid4().hex
+        self._submitted: List = []  # 本案例真正进入待审批队列的提案编号
         from . import governance
         self._trajectory = {"run_id":self._case_id, "trust":[], "tools":[]}
         self._asks_since_ckpt = 0
@@ -176,6 +180,7 @@ class Agent:
         self._asks_since_ckpt = 0
         self._case_tokens = 0
         self._case_id = uuid.uuid4().hex
+        self._submitted = []
         self._case_routed_pack = None
         self._last_route = None
         from . import governance
@@ -266,6 +271,18 @@ class Agent:
         remaining = (getattr(self, "case_token_budget", CASE_TOKEN_BUDGET)
                      - getattr(self, "_case_tokens", 0))
         return remaining < 2 * (estimate + max_output)
+
+    def _can_resend(self, extra: List[Dict], request_tools: List[Dict]) -> bool:
+        """带上 extra 再请求一次是否放得下;放不下就保留手上的回答。"""
+        messages = self.messages + extra
+        cap = getattr(self, "context_token_budget", CONTEXT_EST_TOKEN_BUDGET)
+        if cap > 0 and self._estimate_tokens(messages) > cap:
+            return False
+        try:
+            self._case_request_limit(messages, request_tools, 1)
+        except PermissionError:
+            return False
+        return True
 
     def _charge_case(self, usage: Dict[str, int], estimate: int,
                      reserved_output: int) -> None:
@@ -579,6 +596,9 @@ class Agent:
         # 只随下一次请求发送、不进历史,避免坏格式被模型继续模仿。
         repair: List[Dict] = []
         repaired = False
+        submitted_before = list(getattr(self, "_submitted", []))
+        submitted_now: List = []
+        claim_retried = False
         _t0 = time.monotonic()  # P1-7:延迟预算的计量起点
         rounds = min(MAX_TOOL_ROUNDS, getattr(self, "max_rounds", MAX_TOOL_ROUNDS))
         for round_index in range(rounds):
@@ -705,6 +725,20 @@ class Agent:
                             on_notice("模型返回空回答,已让模型重试")
                         continue
                     msg.content = "[模型没有给出结论;思考内容可能用完了输出上限,可调大 max_response_tokens]"
+                # 调查任务只读且报告有固定格式,不在这里改写。
+                elif task is None and not submitted_now and claims_submission(msg.content):
+                    retry = [{"role": "assistant", "content": msg.content},
+                             {"role": "user", "content": _FALSE_SUBMIT_HINT}]
+                    if (not submitted_before and not claim_retried and not last_call
+                            and round_index + 1 < rounds and self._can_resend(retry, request_tools)):
+                        claim_retried = True
+                        repair = retry
+                        if on_notice:
+                            on_notice("回答说已提交提案,但没有提交记录,已让模型改正")
+                        continue
+                    msg.content = "[系统核对:本轮没有新提交提案;%s]\n" % (
+                        "本案例之前提交过的编号:%s" % ", ".join(map(str, submitted_before)) if submitted_before
+                        else "下文说已提交不属实,待审批队列没有新增") + msg.content
                 # ⑦ 历史里保持 token 形态(一致性),展示给人时反解
                 self.messages.append({"role": "assistant", "content": msg.content})
                 self._maybe_checkpoint()  # ⑤
@@ -760,6 +794,8 @@ class Agent:
                 latency["tool_ms"] += tool_ms
                 tool_times.append((name, tool_ms))
                 tools_used.append(name)
+                submitted_now += submitted_ids(name, result)
+                self._submitted = submitted_before + submitted_now
                 # ⑦ 工具结果先按 JSON 字段结构化脱敏,再用正则扫自由文本。
                 # 只做后一层会漏掉邮箱/UUID/公司自定义 uid 等未知格式。
                 safe_result = self._tok.project_tool_result(name, result) if self._privacy else result
