@@ -39,6 +39,8 @@ TRIM_PLACEHOLDER = "[已裁剪:早期工具结果,结论已并入后续分析]"
 # 模型还没看过就放不下的结果:不能声称结论已被吸收。
 UNREAD_PLACEHOLDER = "[未读:结果放不下,未展示。需要时缩小范围重查,否则写明缺口]"
 _PLACEHOLDERS = (TRIM_PLACEHOLDER, UNREAD_PLACEHOLDER)
+SUMMARY_MESSAGE_CHARS = 500  # 历史摘要里每条消息的取样长度
+SUMMARY_INPUT_CHARS = 16000
 
 # ⑤ checkpoint 摘要:每积累 N 次 ask 压缩一次旧历史。0 = 关闭(默认)。
 #   仅当"必须跨案例保留记忆、又不能 reset"时才开;否则优先用 ③ reset,更便宜也更缓存友好。
@@ -133,6 +135,7 @@ class Agent:
         self.strict_mode = bool(self.cfg.get("strict_mode"))
         self._system = (Path(__file__).parent / "prompts" / "system.md").read_text(encoding="utf-8")
         self.messages: List[Dict] = [{"role": "system", "content": self._system}]
+        self._trimmed: Dict[int, str] = {}  # 已裁工具结果的摘录,键是消息下标,只供历史摘要使用
         # ① 全会话累计用量(跨 reset 保留,方便看整场花了多少)
         self.session_usage: Dict[str, int] = {
             "prompt": 0, "completion": 0, "total": 0,
@@ -177,6 +180,7 @@ class Agent:
     #   session_usage 故意不清零 —— 度量要覆盖整场,不因换案例而丢失。
     def reset(self) -> None:
         self.messages = [{"role": "system", "content": self._system}]
+        self._trimmed = {}
         self._asks_since_ckpt = 0
         self._case_tokens = 0
         self._case_id = uuid.uuid4().hex
@@ -309,9 +313,14 @@ class Agent:
         if len(user_pos) <= TOOL_KEEP_TURNS:
             return
         cutoff = user_pos[-TOOL_KEEP_TURNS]  # 这个位置之前的 tool 消息全部裁剪
-        for m in self.messages[:cutoff]:
+        for i, m in enumerate(self.messages[:cutoff]):
             if m["role"] == "tool" and m["content"] not in _PLACEHOLDERS:
-                m["content"] = TRIM_PLACEHOLDER
+                self._trim_message(i)
+
+    def _trim_message(self, index: int) -> None:
+        message = self.messages[index]
+        self._trimmed[index] = message["content"][:SUMMARY_MESSAGE_CHARS]
+        message["content"] = TRIM_PLACEHOLDER
 
     # ⑥ 上下文粗估,按字符类分档:CJK ~0.7 token/字,其余 ~0.25 token/字。
     #   旧口径 chars/2 是 ASCII 假设,对中文重的证据链低估 25-30%,兜底会
@@ -343,15 +352,18 @@ class Agent:
             return False  # Task LLM calls must all pass the explicit token budget.
         if len(body) < 2:  # 没什么可压的,别浪费一次 LLM 调用
             return False
-        convo = "\n".join(
-            "%s: %s" % (m["role"], (m.get("content") or "")[:500]) for m in body
-        )[-16000:]
-        summary_messages = [
-            {"role": "system", "content":
-                "把下面的风控分析对话压成要点摘要,保留:关键结论、命中的名单/规则、"
-                "涉及的 uid/ip/设备及其风险判定;丢弃工具调用的过程细节。"},
-            {"role": "user", "content": convo},
-        ]
+        max_summary = min(1024, getattr(self, "max_response_tokens", MAX_RESPONSE_TOKENS))
+        lines = ["%s: %s" % (m["role"], (m.get("content") or "")[:SUMMARY_MESSAGE_CHARS]) for m in body]
+        # 已裁结果的摘录只用剩余空间,从最近的补起,不挤掉对话里的结论。
+        for i in sorted(self._trimmed, reverse=True):
+            if i < cut:
+                restored = [*lines]
+                restored[i - 1] = "tool: " + self._trimmed[i]
+                if not self._summary_affordable("\n".join(restored), cut, max_summary):
+                    break
+                lines = restored
+        convo = "\n".join(lines)[-SUMMARY_INPUT_CHARS:]
+        summary_messages = self._summary_messages(convo)
         # 摘要请求本身超限时才从最早处裁剪;能放下就完整保留。
         budget = getattr(self, "context_token_budget", CONTEXT_EST_TOKEN_BUDGET)
         while budget > 0 and convo:
@@ -361,7 +373,7 @@ class Agent:
             convo = convo[over:]
             summary_messages[1]["content"] = convo
         estimate, max_output = self._case_request_limit(
-            summary_messages, [], min(1024, getattr(self, "max_response_tokens", MAX_RESPONSE_TOKENS)))
+            summary_messages, [], max_summary)
         resp = self.client.chat.completions.create(
             model=self.model,
             messages=summary_messages,
@@ -380,7 +392,34 @@ class Agent:
             {"role": "system", "content": self._system},
             {"role": "assistant", "content": "【历史摘要】\n" + summary},
         ] + self.messages[cut:]
+        self._trimmed = {i - cut + 2: text for i, text in self._trimmed.items() if i >= cut}
         return True
+
+    @staticmethod
+    def _summary_messages(convo: str) -> List[Dict]:
+        return [
+            {"role": "system", "content":
+                "把下面的风控分析对话压成要点摘要,保留:关键结论、命中的名单/规则、"
+                "涉及的 uid/ip/设备及其风险判定;丢弃工具调用的过程细节。"},
+            {"role": "user", "content": convo},
+        ]
+
+    def _summary_affordable(self, convo: str, cut: int, max_summary: int) -> bool:
+        """摘要输入不超限,且摘要之后案例预算仍够当前轮请求一次并完整作答。"""
+        request = self._summary_messages(convo)
+        budget = getattr(self, "context_token_budget", CONTEXT_EST_TOKEN_BUDGET)
+        if len(convo) > SUMMARY_INPUT_CHARS or (budget > 0 and self._estimate_tokens(request) > budget):
+            return False
+        request_tools = tools.schemas(strict=getattr(self, "strict_mode", False), pack=self._effective_pack())
+        wanted = getattr(self, "max_response_tokens", MAX_RESPONSE_TOKENS)
+        try:
+            following, _ = self._case_request_limit(
+                [self.messages[0], *self.messages[cut:]], request_tools, wanted)
+            # 摘要的输出计费一次,随后又作为下一次请求的输入。
+            needed = following + wanted + 2 * max_summary
+            return self._case_request_limit(request, [], needed)[1] == needed
+        except PermissionError:
+            return False
 
     # ⑥ 当前轮兜底:单轮内 tool 结果自身撑爆上下文时,checkpoint 压不动(全在
     #   最后一个用户轮之后),这里把 tool 结果降级为占位符。先裁模型看过的;
@@ -400,7 +439,7 @@ class Agent:
         if not unread:
             read.pop()  # 保留最近一条
         for i in read:
-            self.messages[i]["content"] = TRIM_PLACEHOLDER
+            self._trim_message(i)
         changed = bool(read)
         unread.sort(key=lambda i: self._estimate_tokens([self.messages[i]]), reverse=True)
         for i in unread[:-1]:
