@@ -41,6 +41,7 @@ UNREAD_PLACEHOLDER = "[未读:结果放不下,未展示。需要时缩小范围�
 _PLACEHOLDERS = (TRIM_PLACEHOLDER, UNREAD_PLACEHOLDER)
 SUMMARY_MESSAGE_CHARS = 500  # 历史摘要里每条消息的取样长度
 SUMMARY_INPUT_CHARS = 16000
+SUMMARY_OUTPUT_CHARS = 800  # 要求模型遵守的摘要长度;超过输出 token 上限的摘要会整条作废
 SUMMARY_PREFIX = "【历史摘要】\n"
 
 # ⑤ checkpoint 摘要:每积累 N 次 ask 压缩一次旧历史。0 = 关闭(默认)。
@@ -53,7 +54,7 @@ CHECKPOINT_EVERY = 0
 CONTEXT_EST_TOKEN_BUDGET = 24000
 # reset() marks a new case. Provider usage is authoritative after a call;
 # request estimates only reserve room before sending it.
-CASE_TOKEN_BUDGET = 60000
+CASE_TOKEN_BUDGET = 500000
 MAX_RESPONSE_TOKENS = 2048
 
 
@@ -419,8 +420,15 @@ class Agent:
     def _summary_messages(convo: str) -> List[Dict]:
         return [
             {"role": "system", "content":
-                "把下面的风控分析对话压成要点摘要,保留:关键结论、命中的名单/规则、"
-                "涉及的 uid/ip/设备及其风险判定;丢弃工具调用的过程细节。"},
+                "把下面的风控分析对话合并成一份要点摘要。它会替换原对话,没写进去的内容后续就查不到了。\n"
+                "开头若有" + SUMMARY_PREFIX.strip() + ",那是更早对话的唯一记录:其中的案例信息和每个账号都要写进新摘要,"
+                "即使后面的对话已经换了话题;可以缩短措辞,不能删掉账号。\n"
+                "输出格式:\n"
+                "案例:工单号、答复期限和用户提出的其他要求,原样保留;没有就写无。\n"
+                "账号:每个查过的 uid 一行,写判定、命中规则、最关键的一两条证据(含数值、设备或 IP)。\n"
+                "其他:跨账号关联、已提交的提案、尚未查清的缺口。\n"
+                "全文不超过 %d 字,不用表格,不写工具调用过程;写不下时先删细节,不删账号。"
+                % SUMMARY_OUTPUT_CHARS},
             {"role": "user", "content": convo},
         ]
 
