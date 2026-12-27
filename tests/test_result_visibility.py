@@ -99,6 +99,9 @@ class ResultVisibilityTests(unittest.TestCase):
                               "benchmark_note", "benchmark_buckets"):
                     if field in raw:
                         self.assertEqual(out[field], raw[field])
+        trend = dispatch("feature_risk", {"time_grain": "day"})
+        self.assertTrue(trend["risk_trend"]["buckets"])
+        self.assertEqual(self.project("feature_risk", trend)["risk_trend"]["buckets"], trend["risk_trend"]["buckets"])
         self.assertEqual(self.project("feature_drift", dispatch("feature_drift", {}))["buckets"][0]["bucket"],
                          dispatch("feature_drift", {})["buckets"][0]["bucket"])
 
