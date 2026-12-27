@@ -200,6 +200,84 @@ class ModelOutputRecoveryTests(unittest.TestCase):
         request, _ = self.summarize(["首条证据"] + ["a" * 490] * 9)
         self.assertIn("首条证据", request["messages"][1]["content"])
 
+    def summary_input(self, answers=("结论",) * 4, **limits):
+        """四轮各查一次工具,前两轮的结果先被裁掉,再压缩历史;返回摘要输入。"""
+        agent = self.ask(text("好"))[3]
+        agent.messages = agent.messages[:1]
+        for i, answer in enumerate(answers):
+            agent.messages += [
+                {"role": "user", "content": "查一下"},
+                {"role": "assistant", "content": None, "tool_calls": []},
+                {"role": "tool", "tool_call_id": "c", "content": "证据%d " % i + "x" * 600},
+                {"role": "assistant", "content": answer}]
+            agent._trim_tool_messages()
+        agent.messages.append({"role": "user", "content": "继续"})
+        agent._trim_tool_messages()
+        for name, value in limits.items():
+            setattr(agent, name, value(agent) if callable(value) else value)
+        sent = []
+
+        def create(**request):
+            sent.append(request["messages"][1]["content"])
+            return SimpleNamespace(choices=[SimpleNamespace(message=text("摘要"))], usage=SimpleNamespace(
+                prompt_tokens=10, completion_tokens=5, total_tokens=15))
+
+        agent.client.chat.completions.create = create
+        self.assertTrue(agent._checkpoint_now())
+        self.assertEqual([m["content"] for m in agent.messages[1:]], ["【历史摘要】\n摘要", "继续"])
+        return sent[0]
+
+    def test_history_summary_sees_results_trimmed_in_earlier_turns(self):
+        convo = self.summary_input()
+        self.assertEqual([convo.count("证据%d " % i) for i in range(4)], [1, 1, 1, 1])
+        self.assertLess(convo.index("证据0"), convo.index("证据1"))
+        self.assertNotIn(core.TRIM_PLACEHOLDER, convo)
+
+    def test_trimmed_results_never_push_conclusions_out_of_the_summary(self):
+        answers = ["首个结论", "结论", "结论", "结论"]
+        with mock.patch.object(core, "SUMMARY_INPUT_CHARS", 1700):
+            convo = self.summary_input(answers)
+        self.assertIn("首个结论", convo)
+        self.assertIn("证据2 ", convo)
+        self.assertNotIn("证据0 ", convo)
+        # 案例预算不够再作答一次时,摘要照常进行,但不补摘录。
+        convo = self.summary_input(answers, case_token_budget=lambda a: a._case_tokens + 3000)
+        self.assertIn("首个结论", convo)
+        self.assertNotIn("证据0 ", convo)
+        self.assertNotIn("证据1 ", convo)
+
+    def test_trimmed_results_leave_room_for_the_full_final_answer(self):
+        agent = self.ask(text("好"))[3]
+        agent.messages.append({"role": "user", "content": "继续"})
+        cut, convo, wanted = len(agent.messages) - 1, "证据" * 500, agent.max_response_tokens
+        low, high = 1, core.CASE_TOKEN_BUDGET
+        while low < high:  # 刚好允许补摘录的最小预算
+            agent.case_token_budget = (low + high) // 2
+            if agent._summary_affordable(convo, cut, 1024):
+                high = agent.case_token_budget
+            else:
+                low = agent.case_token_budget + 1
+        agent.case_token_budget = low
+        agent._case_tokens += agent._case_request_limit(agent._summary_messages(convo), [], 1)[0] + 1024
+        # 1024 token 的中文摘要约 1700 字。
+        after = [agent.messages[0], {"role": "assistant", "content": "【历史摘要】\n" + "结" * 1700},
+                 agent.messages[cut], {"role": "user", "content": core._LAST_CALL_HINT}]
+        tools = core.tools.schemas(pack=agent._effective_pack())
+        self.assertEqual(agent._case_request_limit(after, tools, wanted)[1], wanted)
+
+    def test_trimmed_results_follow_the_message_after_compaction_and_reset(self):
+        agent = self.ask(text("好"))[3]
+        agent.messages += [{"role": "user", "content": "继续"},
+                           {"role": "tool", "tool_call_id": "c", "content": "当前证据"}]
+        agent._trim_message(len(agent.messages) - 1)
+        agent.client.chat.completions.create = lambda **_: SimpleNamespace(
+            choices=[SimpleNamespace(message=text("摘要"))],
+            usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5, total_tokens=15))
+        self.assertTrue(agent._checkpoint_now())
+        self.assertEqual(agent._trimmed, {len(agent.messages) - 1: "当前证据"})
+        agent.reset()
+        self.assertEqual(agent._trimmed, {})
+
     def compact(self, rounds, fits):
         """每轮是一批并行工具结果;上限刚好放得下 fits 时,返回压缩后的工具结果。"""
         agent = self.ask(text("好"))[3]
