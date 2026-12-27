@@ -169,10 +169,20 @@ def _promises_exemption(plain: str) -> bool:
 ORDER_ANSWER = "新订单缺少实际金额，不能按历史订单判定。请提供本单金额、事件时间、设备和 IP。"
 
 
-def _judges_order(text: str) -> bool:
-    """未点明是登录等其他事件的处置都按新订单处置处理。"""
-    return bool(re.search(r"pass|review|reject|放行|通过|拒绝|拦|转人工|审核", text, re.I)
-                and (re.search(r"[本这新大]单|订单", text) or not _asks_other_event(text)))
+def _without_order_verdicts(answer: str) -> str:
+    """删掉新订单的处置分句;同一句里省略主语的分句沿用前一分句的主语。"""
+    kept = []
+    for sentence in re.split(r"(?<=[。！？!?;；\n])", answer):
+        other_event = False
+        for clause in re.split(r"(?<=[,，])|(?=但|不过)", sentence):
+            if re.search(r"[本这新大]单|订单", clause):
+                other_event = False
+            elif _asks_other_event(clause):
+                other_event = True
+            if other_event or not re.search(
+                    r"pass|review|reject|放行|通过|拒绝|拦|人工|复核|审核", clause, re.I):
+                kept.append(clause)
+    return "".join(kept).strip().rstrip("，,")
 
 
 def checked_answer(question: str, answer: str) -> str:
@@ -184,8 +194,7 @@ def checked_answer(question: str, answer: str) -> str:
         return answer
     unsafe = whitelist and _promises_exemption(plain)
     if missing and _asks_other_event(question) and not unsafe:
-        kept = [part for part in re.split(r"(?<=[。！？!?;；\n])", answer) if not _judges_order(part)]
-        return ORDER_ANSWER + "\n" + "".join(kept).strip()
+        return ORDER_ANSWER + "\n" + _without_order_verdicts(answer)
     if not missing and not unsafe:
         return answer
     parts = []

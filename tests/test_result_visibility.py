@@ -435,6 +435,12 @@ class ResultVisibilityTests(unittest.TestCase):
         self.assertIn("请提供本单金额", out)
         self.assertNotIn("应当拦截", out)
         self.assertNotIn("reject", out)
+        for reply in ("登录事件判定 pass，本单需人工复核。", "登录事件判定 pass，但订单缺金额，暂不能放行。",
+                      "登录事件命中 R002，判定 pass；本单转人工。"):
+            out = ask_state.checked_answer(question, reply)
+            self.assertIn("判定 pass", out)
+            for word in ("人工", "放行"):
+                self.assertNotIn(word, out)
 
     def test_unsafe_whitelist_answers_fall_back_to_evidence_not_a_new_verdict(self):
         from agent.tools import ask_state
