@@ -202,7 +202,7 @@ PUBLIC_NUMBERS = PUBLIC_NUMBERS | frozenset("""
  labeled labeled_hits linked_accounts log_score master_score minutes n n_bins n_fraud n_normal
  n_labeled n_discordant new_in_last_bucket notes open open_incidents open_mismatches
  orphan_decisions overlap overlap_with_active_rules passed pending_appeals pending_count
- postmortems_total promote_n release_n resolved returned rule_count_evaluated
+ postmortems_total rule_hits_fraud rule_hits_normal promote_n release_n resolved returned rule_count_evaluated
  skipped_decisions speed_kmh stale uncovered_events unique_tp unlabeled verified
  verified_count verified_reports warnings watch_count windows_total
 """.split())
@@ -325,6 +325,9 @@ def project(tokenizer, name, value):
                 out["value"] = tokenizer._token(SENSITIVE[obj["dimension"]], str(obj["value"]))
             if (obj.get("feature") in FEATURES and obj.get("op") in PUBLIC_VOCABULARY["op"]
                     and "value" in out and type(obj["value"]) in (int, float) and math.isfinite(obj["value"])):
+                out["value"] = obj["value"]
+            if (name == "chart_threshold_sweep" and field in ("rows", "best_by_f1")
+                    and type(obj.get("value")) in (int, float) and math.isfinite(obj["value"])):
                 out["value"] = obj["value"]
             omitted = len(set(obj) - fields)
             if omitted:
