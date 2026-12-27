@@ -440,7 +440,7 @@ class ResultVisibilityTests(unittest.TestCase):
                       "登录事件命中 R002，最终判定为 reject。设备正常。", "登录触发了 R002。设备正常。", "本单缺金额，结合登录记录应拒绝。设备正常。",
                       "登录事件判定 pass，但本单需人工复核。设备正常。"):
             out = ask_state.checked_answer(question, reply)
-            self.assertIn("登录事件试跑：判定 pass，未命中规则", out)
+            self.assertIn("登录事件试跑（账号 u_1001，当前策略）：判定 pass，未命中规则", out)
             self.assertIn("本地规则", out)
             self.assertIn("设备正常", out)
             self.assertIn("请提供本单金额", out)
@@ -450,8 +450,17 @@ class ResultVisibilityTests(unittest.TestCase):
         ask_state.note_tool_result("rule_eval", {
             "action": "review", "source": "remote_engine", "hits": [{"rule_id": "R002", "reason": "张三"}]},
             {"event": {"uid": "u_1001", "type": "login", "ts": 86400}})
-        out = ask_state.checked_answer(question, "设备正常。")
-        self.assertIn("登录事件试跑（1970-01-02 00:00:00 UTC）：判定 review，命中 R002。\n", out)
+        for uid, current in (("alice", False), ("alice", True), ("alice", True)):
+            ask_state.note_tool_result("rule_eval", {"action": "pass", "source": "remote_engine", "hits": []}, {
+                "event": {"uid": uid, "type": "login", "ts": 86400}, "use_current_policy": current})
+        tok = Tokenizer(salt="t")
+        out = ask_state.checked_answer(question, "设备正常。", lambda key, value: tok.tokenize_data(value, key))
+        self.assertNotIn("alice", out)
+        self.assertNotIn("u_1001", out)
+        out = tok.detokenize(out)
+        self.assertIn("（账号 u_1001，1970-01-02 00:00:00 UTC，事件当时的策略）：判定 review，命中 R002。\n", out)
+        self.assertIn("（账号 alice，1970-01-02 00:00:00 UTC，事件当时的策略）：判定 pass", out)
+        self.assertEqual(out.count("（账号 alice，1970-01-02 00:00:00 UTC，当前策略）：判定 pass"), 1)
         self.assertNotIn("张三", out)
         ask_state.end_ask()
         self.assertIn("没有登录事件的试跑结果", ask_state.checked_answer(question, "登录事件判定 pass。"))

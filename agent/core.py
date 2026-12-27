@@ -836,7 +836,9 @@ class Agent:
                         else "下文说已提交或正在提交不属实,待审批队列没有新增") + msg.content
                 elif task is None and not submitted_now:
                     from .tools.ask_state import checked_answer
-                    msg.content = checked_answer(user_input, msg.content)
+                    msg.content = checked_answer(
+                        user_input, msg.content,
+                        lambda key, value: self._tok.tokenize_data(value, key) if self._privacy else value)
                 # ⑦ 历史里保持 token 形态(一致性),展示给人时反解
                 self.messages.append({"role": "assistant", "content": msg.content})
                 self._maybe_checkpoint()  # ⑤
