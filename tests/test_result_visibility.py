@@ -471,6 +471,27 @@ class ResultVisibilityTests(unittest.TestCase):
         ask_state.end_ask()
         self.assertIn("没有登录事件的试跑结果", ask_state.checked_answer(question, "登录事件判定 pass。"))
 
+    def test_replay_answer_keeps_accounts_masked_in_history(self):
+        from types import SimpleNamespace
+        from agent.core import Agent
+        from tests.test_model_output_recovery import call, text
+        self.use_temp_data()
+        replies = iter([call('{"event": {"uid": "u_1001", "type": "login"}}', "rule_eval"),
+                        text("登录事件判定 reject。")])
+        client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(
+            create=lambda **_: SimpleNamespace(
+                choices=[SimpleNamespace(message=next(replies), finish_reason=None)],
+                usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5, total_tokens=15)))))
+        with mock.patch("agent.llm.load_config", return_value={"model": "stub"}), \
+                mock.patch("agent.llm.make_client", return_value=client), \
+                mock.patch.dict(os.environ, {"FK_PRIVACY": "1"}):
+            agent = Agent()
+            answer = agent.ask("u_1001 刚下了一笔大单，回放它刚才的登录事件判定。")
+        self.assertIn("登录事件试跑（账号 u_1001，当前策略）：判定 pass", answer)
+        self.assertNotIn("reject", answer)
+        self.assertIn("登录事件试跑（账号 UID_", agent.messages[-1]["content"])
+        self.assertNotIn("u_1001", agent.messages[-1]["content"])
+
     def test_unsafe_whitelist_answers_fall_back_to_evidence_not_a_new_verdict(self):
         from agent.tools import ask_state
         ask_state.begin_ask()
