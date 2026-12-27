@@ -49,9 +49,36 @@ Each controller invocation consumes one JSON request on standard input. Supply J
 docker compose -f deploy/compose.yaml run --rm -T controller < /secure/proposal-request.json
 ```
 
-The request `operation` is `propose`, `transition`, or `rollback`, with the method's arguments and the short-lived `token`. Each `propose` returns a new UUID and digest. Transition order is `Validated`, `Shadow`, `Approved`, `Canary`, `Active`. Proofs must include `bundle_digest`, `baseline_activation`, `passed: true`, `evidence`, and canonical JSON SHA256 `evidence_digest`. Evidence includes matching `scope`, finite future `expires_at`, and positive `sample_count` for Shadow/Active. Active also requires `false_positive_delta` within the bundle's limit. Baseline changes require a fresh proposal and validation. Scope is tenant **and app**, exactly `tenant:a/app:app` in this sample.
+The request `operation` is `propose`, `draft`, `transition`, or `rollback`, with the method's arguments and the short-lived `token`. Each `propose` returns a new UUID and digest. Transition order is `Validated`, `Shadow`, `Approved`, `Canary`, `Active`. Proofs must include `bundle_digest`, `baseline_activation`, `passed: true`, `evidence`, and canonical JSON SHA256 `evidence_digest`. Evidence includes matching `scope`, finite future `expires_at`, and positive `sample_count` for Shadow/Active. Active also requires `false_positive_delta` within the bundle's limit. Baseline changes require a fresh proposal and validation. Scope is tenant **and app**, exactly `tenant:a/app:app` in this sample.
 
 Bundle content includes legacy release identifiers `rules`, `features`, `sdk_contract`, `challenge`, `fallback`, `code_digest`, `data_digest`, `canary_max_false_positive_delta` plus executable mappings `policy`, `strategy`, `model`, `feature`, `list`, `graph`, `versions`. `list.records` must explicitly be an array (an empty array means an intentionally empty list). `versions` identifies every runtime component. The repository integration tests construct executable bundles from the actual strategy/model files; an empty mapping is not a usable production model.
+
+### Draft a release from an Agent proposal
+
+A person approves a queued proposal in the investigation workspace, using a credential
+with `proposals.approve` and without `agent.run`, whose `data_dir` is that workspace.
+Set `FK_RUNTIME_BUNDLE_DIR` and `FK_RUNTIME_PUBLIC_KEY` for the Agent there: proposals are
+then checked against the online lists and thresholds, not the workspace's own files.
+
+```sh
+FK_APPROVER_TOKEN=... python -m agent.release_draft --list
+FK_APPROVER_TOKEN=... python -m agent.release_draft --approve 12   # or --deny 12
+```
+
+This audits the approval, removes the proposal from the queue and writes
+`release_requests/<digest>.json`; no list or threshold changes. Rerun it to restore a lost
+file from the audit log. Pass that JSON to the
+controller as `{"operation":"draft","token":"...","request":{...}}`. The controller copies the
+active bundle, applies only the approved change and records it as a `Proposal`. Every
+transition above still applies, and the drafter cannot approve it. The bundle's
+`source_proposal.approved_by` is copied from the request, not authenticated by the controller:
+reviewers should match its `request_digest` against the workspace audit log.
+
+Only threshold changes, list additions and list removals are supported; model and
+strategy promotions still need a complete `propose`. Drafting fails when there is no
+active bundle, when online thresholds differ from those the proposal was evaluated
+against, or when the active strategy overrides the proposed threshold. If the baseline
+changes later, send the same request again to draft on the new one.
 
 After an accepted activation:
 

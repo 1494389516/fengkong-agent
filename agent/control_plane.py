@@ -99,7 +99,30 @@ class ReleaseController:
         return copy.deepcopy(json.loads(self.path.read_text()))
 
     def propose(self, token, bundle):
+        return self._propose(self._principal(token, 'proposer'), bundle)
+
+    def draft(self, token, request):
+        """Turn an approved Agent proposal into a Proposal built on the active bundle.
+
+        Nothing is activated: every later gate, including independent approval, still applies.
+        """
         principal = self._principal(token, 'proposer')
+        from .release_draft import apply_request
+        state = self.snapshot()
+        active = next((a for a in state['activations'] if a['id'] == state['active']), None)
+        if active is None:
+            raise ValueError('active bundle required; propose the first complete bundle directly')
+        for record in state['bundles'].values():
+            source = record['bundle'].get('source_proposal') or {}
+            if (source.get('request_digest') == request.get('request_digest')
+                    and record['baseline_activation'] == state['active']):
+                return copy.deepcopy(record)
+        base = state['bundles'][active['bundle_id']]
+        if base['digest'] != digest(base['bundle']):
+            raise ValueError('immutable bundle digest mismatch')
+        return self._propose(principal, apply_request(base['bundle'], request, self.scope), state['active'])
+
+    def _propose(self, principal, bundle, *expected_baseline):
         if not isinstance(bundle, dict) or not self.REQUIRED <= set(bundle):
             raise ValueError('complete immutable PolicyBundle required')
         if not isinstance(bundle['rules'], dict) or not bundle['rules']:
@@ -125,6 +148,8 @@ class ReleaseController:
         admission = admit_bundle(bundle)
         capacity = validate_capacity(self.compute_capacity)
         with self._transaction() as state:
+            if expected_baseline and expected_baseline[0] != state['active']:
+                raise ValueError('baseline activation changed; draft again')
             record = {'id': uuid.uuid4().hex, 'digest': digest(bundle), 'bundle': bundle,
                       'state': 'Proposal', 'proposed_by': principal,
                       'compute_admission': admission, 'compute_capacity': capacity,
@@ -220,7 +245,7 @@ def main():
         compute_capacity=json.loads(Path(args.compute_capacity).read_text()))
     request = json.load(sys.stdin)
     operation = request.pop('operation')
-    if operation not in ('propose', 'transition', 'rollback'):
+    if operation not in ('propose', 'draft', 'transition', 'rollback'):
         raise ValueError('unknown operation')
     print(json.dumps(getattr(controller, operation)(**request), allow_nan=False))
 
