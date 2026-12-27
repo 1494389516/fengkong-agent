@@ -29,7 +29,7 @@ class FraudBaselineTests(unittest.TestCase):
 
     def test_later_orders_do_not_change_earlier_features(self):
         alone = fb.features(orders(self.first, self.second))
-        future = (3, "2015-02-01", "2015-02-02", "d", 1.0)
+        future = (3, "2015-02-01 00:00", "2015-02-02 00:00", "d", 1.0)
         pd.testing.assert_frame_equal(alone, fb.features(orders(self.first, self.second, future)).iloc[:2])
 
     def test_category_counts_come_from_training_rows_only(self):
