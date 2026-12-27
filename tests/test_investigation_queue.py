@@ -261,6 +261,13 @@ class InvestigationQueueTests(unittest.TestCase):
             self.investigate([self.report("a"), self.report("b"), self.report("c")], FK_INVESTIGATION_AGENTS="3")
         self.assertEqual(seen, [0, 120, 240])
 
+    def test_last_drafting_round_must_answer_instead_of_calling_tools(self):
+        replies = [("feature_stats", {})] * 4 + [self.report("DRAFT"), self.report("b"), self.report("FINAL")]
+        outcome, result, requests = self.investigate(replies, FK_INVESTIGATION_AGENTS="3")
+        self.assertEqual(outcome["event"], "completed", (outcome, result))
+        self.assertEqual([r.get("tool_choice") for r in requests[:5]], [None] * 4 + ["none"])
+        self.assertIn("DRAFT", result["agent_drafts"][0]["summary"])
+
     def test_synthesis_cannot_call_tools(self):
         replies = [self.report("a"), self.report("b"), ("feature_stats", {}), self.report("FINAL")]
         outcome, result, requests = self.investigate(replies, FK_INVESTIGATION_AGENTS="3")

@@ -49,6 +49,7 @@ def _role_agent(base, factory, role, scope):
     identity = base._scope_identity
     agent._scope_identity = identity[:3] + (tuple(sorted(scope.capabilities)),) + identity[4:]
     agent._step_prefix = role + ':'
+    agent._answer_on_last_round = True  # A role that only calls tools would hand over no draft.
     agent._run_ledger, agent._case_id = base._run_ledger, base._case_id
     agent._tok, agent._privacy = base._tok, base._privacy
     agent._case_tokens = base._case_tokens
