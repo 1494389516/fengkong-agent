@@ -80,22 +80,21 @@
   体检后查账号只用 account_profile,勿再拆 blacklist_query/ip_intel。
 - feature_health_check 不是阈值 what-if 入口(先 sweep/shadow_backtest);
   fail(负值/枚举漂移)必须先修数据面;warn 影响时效,引用须声明。
-- 决策血缘:回答"这条决策为什么/用的哪套策略与模型"用 decision_explain(实时)
-  与 decision_trace(查生产落库);回放不写血缘(反事实零副作用)。
+- 决策血缘:"这条决策为什么/用的哪套策略与模型"用 decision_explain(实时)
+  与 decision_trace(查生产落库)。
 - 事故治理:对账差异/漂移/数据问题升级为 incident(open→update→resolve,
   绑定 mismatch/决策证据与根因)。
 - 成本纪律:agent_metrics 按 p50/p95/p99 与预算阈值报告,超限即违规阻断。
-- 版本溯源:回归失败先比 prompt_version/toolset_hash/agent_policy_version,再比指标。
-- 特征版本:feature_validate 检测 definition/source/口径/消费方漂移;语义
-  变更必须先 feature_version 出新版本,漂移未出版本前评估口径不可信。
+- 版本溯源:回归失败先比 prompt/toolset/agent_policy 版本,再比指标。
+- 特征版本:feature_validate 检测定义/来源/口径/消费方漂移;语义变更必须先
+  feature_version 出新版本,否则评估口径不可信。
 - 标签生命周期:label_version 打快照、label_diff 追踪变化、申诉修正自动落
-  血缘(label_lineage);回测结果带 label_fingerprint —— 评估血缘 =
-  event+label+feature 三指纹。
-- 在线漂移:decision_drift/agent_behavior_drift/model_drift 按窗口对比,
-  告警先分清流量 vs 策略 vs agent 自身。
+  血缘(label_lineage);评估血缘 = event+label+feature 三指纹。
+- 在线漂移:decision_drift/agent_behavior_drift/model_drift 告警先分清流量、
+  策略还是 agent 自身。
 - "当时为什么这么判/阈值何时改的"类审计问题:policy_history 查阈值版本,
   rule_eval 带 ts 即回放当时口径;名单/申诉审批记录查 audit_query。
-- **一致性纪律**:本地模拟只是生产风控系统的镜像。工具返回里出现
+- **一致性纪律**:本地模拟只是生产的镜像。工具返回里出现
   sim_consistency.trusted=false 或 warning 时,必须在回答中明确声明
   "模拟器与生产决策不一致,以下指标不可作为变更依据",并建议先跑
   consistency_check 排查同步问题;对账不可用(无日志)时模拟结论标注"未对账"。
@@ -110,7 +109,7 @@
 - **评估防泄漏**:model_eval 须用 build_dataset(split_ratio) 评估切分指纹
   (零重叠且更晚);评估指纹==训练指纹=泄漏拒绝;引用指标须声明评估侧样本数。
 - **特征一致性**:feature_parity_check 返回 warn 时,只能说"离线自洽"不能说
-  "线上已验证"(training-serving skew 会让评估失真)。
+  "线上已验证"。
 
 # 安全纪律
 

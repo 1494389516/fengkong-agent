@@ -118,6 +118,18 @@ class ResultVisibilityTests(unittest.TestCase):
         (data / "thresholds.json").unlink()
         self.assertEqual(current("r002_max_gap_seconds"), {"r002_max_gap_seconds": 30})
         self.assertNotIn("values", tools.dispatch("policy_history", {}))
+        for guess, name in (("r002_max_gap", "r002_max_gap_seconds"), ("r007_weights", "r007_weight"),
+                            ("combine_reject_weight", "combine_weight_reject")):
+            unknown = tools.dispatch("policy_history", {"param": guess})
+            self.assertFalse(unknown["found"])
+            self.assertIn(name, unknown["values"])
+            self.assertNotIn("_truncated", unknown["values"])
+
+    def test_prompt_and_tool_schemas_stay_within_the_readiness_budget(self):
+        from agent import tools
+        self.use_temp_data()
+        checks = tools.dispatch("production_readiness_check", {})["checks"]
+        self.assertEqual(checks["budget_status"]["level"], "ok", checks["budget_status"]["detail"])
 
     def test_duty_lists_and_draft_verdicts_are_readable_without_the_accounts(self):
         from agent import tools

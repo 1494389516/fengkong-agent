@@ -23,6 +23,7 @@ import contextvars
 import hashlib
 import json
 import time
+from difflib import get_close_matches
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import tool
@@ -298,15 +299,14 @@ def apply_change(action: Dict, approved_by: str) -> Dict:
 @tool(
     name="policy_history",
     description=(
-        "列出阈值策略的全部版本:版本号、生效时间、审批人、变更内容、说明。"
-        "回答'这条阈值什么时候改的''当时生效的是哪版策略'类审计问题用。"
-        "rule_eval 默认按事件 ts 回放当时版本,二者配合可完整复现历史处置。"
-        "versions 只记变更,查某个阈值的现值传 param,values 返回当前生效值(含未改过的默认值)。"
+        "列出阈值策略的全部版本:版本号、生效时间、审批人、变更内容、说明,"
+        "答'阈值什么时候改的''当时生效哪版'。versions 只记变更;"
+        "查现值传 param,values 返回当前生效值(含未改过的默认值)。"
     ),
     parameters={
         "type": "object",
         "properties": {
-            "param": {"type": "string", "enum": list(DEFAULTS), "description": "要查现值的阈值参数"},
+            "param": {"type": "string", "description": "阈值名,如 r002_max_gap_seconds;名字不对时返回相近的"},
         },
     },
 )
@@ -319,8 +319,10 @@ def policy_history(param: Optional[str] = None):
             policy = active_policy()
     else:
         policy = active_policy()
+    # 不返回全部:工具结果每层只留 30 个键,会截掉后面的规则权重
+    names = [param] if param in DEFAULTS else get_close_matches(param or "", DEFAULTS, n=10, cutoff=0)
     return {
-        **({"values": {param: policy[param]}} if param else {}),
+        **({"found": param in DEFAULTS, "values": {k: policy[k] for k in names}} if param else {}),
         "versions": [{k: v.get(k) for k in ("version", "effective_from", "approved_by", "note", "values")}
                      for v in versions],
         "active_version": policy["_version"],
