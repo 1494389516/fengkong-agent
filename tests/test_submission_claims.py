@@ -7,6 +7,7 @@ from unittest import mock
 from agent import core
 from agent.core import Agent
 from agent.submission_claims import claims_submission
+from agent.tools import capability, packs
 from tests.test_model_output_recovery import call, text
 
 CLAIM = "建议升黑。已提交升黑申请，**待 /approve 审批后生效**"
@@ -20,7 +21,10 @@ class ClaimDetectionTests(unittest.TestCase):
                        "黑名单写入申请已提交，当前状态是待审批", "**reject / 黑名单（已提交，待 `/approve`）**",
                        "已通过 `blacklist_add(uid, black)` 提交，需要 `/approve`", "`blacklist_add` 已进待审批队列",
                        "已按你的点名要求提交 black 名单申请", "已将 u_1002 提交拉黑", "已提交 2 号申诉的处理决议,待审批",
-                       "已提交拉黑申请，还需要我查关联账号吗？"):
+                       "已提交拉黑申请，还需要我查关联账号吗？",
+                       "## 拉黑申请\n\n状态：已提交", "升黑申请\n已提交",
+                       "拉黑申请已提交，阈值提案提交失败", "阈值提案提交失败，拉黑申请已提交",
+                       "回测任务已完成，已提交拉黑申请", "对该申诉已提交处理决议，待审批"):
             with self.subTest(answer=answer):
                 self.assertTrue(claims_submission(answer))
 
@@ -28,10 +32,18 @@ class ClaimDetectionTests(unittest.TestCase):
         for answer in ("", HONEST, "如我已提交，请在 CLI 执行 /approve", "即便提交成功，也只是 pending，须 /approve",
                        "取证后已提交升黑申请，但**提交失败**，未生效", "我不会声称已提交提案", "提交后待审批，须 /approve",
                        "用户已提交申诉，名单状态不变", "u_1003 已提交申诉，待审批", "你已提交的申请待审批", "你之前已提交过拉黑申请",
-                       "已提交阈值回测任务，排队中", "差异已自动入队，暂缓提案", "是否已提交申请？", "没有提交了又撤回的提案",
+                       "已提交阈值回测任务，排队中", "阈值回测任务已提交", "阈值回测任务：已提交",
+                       "阈值回测任务\n状态：已提交", "差异已自动入队，暂缓提案", "是否已提交申请？", "没有提交了又撤回的提案",
                        "我可以提交拉黑申请，要提交吗？"):
             with self.subTest(answer=answer):
                 self.assertFalse(claims_submission(answer))
+
+
+class UnnamedWriteTests(unittest.TestCase):
+    def test_blanket_graylist_request_only_gets_suggestions(self):
+        self.assertFalse(capability.user_requests_write("跑一下灰名单巡检,该升黑的升黑,该出灰的出灰。"))
+        self.assertTrue(capability.user_requests_write("把 dev_emu_9f3a 拉黑"))
+        self.assertEqual([n for n in packs.PACKS["duty"] if capability.level_of(n) == "propose"], [])
 
 
 class ClaimCheckTests(unittest.TestCase):

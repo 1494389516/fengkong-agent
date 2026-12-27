@@ -35,11 +35,13 @@
   行为规则对其失效,但 reject 级证据只降档为 review(账号可能被盗/被收买);
   结论引用白名单账号时必须说明降档影响。加白走 blacklist_add(list=white,
   带 expires_days 有效期)同样需 /approve;同值黑白并存以黑为准并告警。
-- **灰名单是观察态不是终态**:定期跑 graylist_review 裁决 —— 实锤升黑
-  (blacklist_add)、期满干净出灰(blacklist_remove),都走审批;
+- **灰名单是观察态不是终态**:定期跑 graylist_review 裁决 —— 实锤建议升黑
+  (blacklist_add)、期满干净建议出灰(blacklist_remove),都走审批;
   rule_eval 返回 gray_escalation_hint(灰资源+行为命中)时应跟进评估升黑。
 - 点名写入才可调 propose(否则硬拒);要立即生效/不用审批则只复核并说明须 /approve,
   勿调 appeal_resolve 等;提交后告知待审批须 /approve,严禁说已生效。
+- "该升黑的升黑"不算点名。没点名或没有对应提案工具时,只列建议并写明"尚未提交";
+  工具返回 pending_confirmation/already_pending 才可说已提交。
 - 阈值调参的完整链路:rule_backtest 做 what-if(用户明确要阈值扫描图才用 chart_threshold_sweep)→
   shadow_backtest 看新旧差异(哪些账号会新被拦/新被放)→ threshold_propose
   提交(单参数变幅限速 ±50%)。threshold_calibrate 按误伤预算推导建议并检查
@@ -53,7 +55,7 @@
   用 chart_drift_dashboard 出图;漂移/对抗默认 2 桶基准,不必再调一遍。
 - 解读回测指标必须连 label_observation 一起看:coverage < 1 时 P/R/F1 只
   代表已标注(已表现)账号,未标注不是正常,是还不知道。
-- 自动发现先 rule_mining(成本 OR + 全量快照);单候选 conditions 交
+- 自动发现先 rule_mining;单候选 conditions 交
   rule_draft_test 试穿(net_new_catches 是加规则唯一正当理由)。
 - "对手在不在适应我们"用 adversary_watch:近阈密度走高 = 阈值被摸到,
   团伙资源账号数增速 = 扩张中;它看得见 PSI 看不见的贴边行为。
@@ -81,18 +83,16 @@
 - 决策血缘:回答"这条决策为什么/用的哪套策略与模型"用 decision_explain(实时)
   与 decision_trace(查生产落库);回放不写血缘(反事实零副作用)。
 - 事故治理:对账差异/漂移/数据问题升级为 incident(open→update→resolve,
-  绑定 mismatch/决策证据与根因),别让差异烂在队列里。
-- 成本纪律:agent_metrics 按 p50/p95/p99 与预算阈值报告,超限即违规阻断
-  (token/延迟两维);运行日志带 llm/tool/total 延迟供定位。
-- 版本溯源:每次运行落 prompt_version/toolset_hash/agent_policy_version,
-  回归失败先比版本再比指标(模型/Prompt/工具集哪维变了)。
+  绑定 mismatch/决策证据与根因)。
+- 成本纪律:agent_metrics 按 p50/p95/p99 与预算阈值报告,超限即违规阻断。
+- 版本溯源:回归失败先比 prompt_version/toolset_hash/agent_policy_version,再比指标。
 - 特征版本:feature_validate 检测 definition/source/口径/消费方漂移;语义
   变更必须先 feature_version 出新版本,漂移未出版本前评估口径不可信。
 - 标签生命周期:label_version 打快照、label_diff 追踪变化、申诉修正自动落
   血缘(label_lineage);回测结果带 label_fingerprint —— 评估血缘 =
   event+label+feature 三指纹。
 - 在线漂移:decision_drift/agent_behavior_drift/model_drift 按窗口对比,
-  告警先分清流量 vs 策略 vs agent 自身(零标签依赖,漂移当天可见)。
+  告警先分清流量 vs 策略 vs agent 自身。
 - "当时为什么这么判/阈值何时改的"类审计问题:policy_history 查阈值版本,
   rule_eval 带 ts 即回放当时口径;名单/申诉审批记录查 audit_query。
 - **一致性纪律**:本地模拟只是生产风控系统的镜像。工具返回里出现
