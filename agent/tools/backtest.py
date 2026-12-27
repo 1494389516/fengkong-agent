@@ -64,13 +64,13 @@ _VERDICT_CACHE_MAX = 64
 
 
 def _dataset_fingerprint() -> tuple:
-    from .datasource import data_dir
+    from .datasource import data_dir, file_sig
     d = data_dir()
     parts = []
     for f in ("events_sample.json", "blacklist.json", "accounts.json",
               "thresholds.json", "device_intel.json", "ip_intel.json"):
         try:
-            parts.append((d / f).stat().st_mtime_ns)
+            parts.append(file_sig(d / f))
         except OSError:
             parts.append(None)
     return (str(d), tuple(parts))

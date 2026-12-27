@@ -212,13 +212,13 @@ BASELINE_FEATURES = ("event_count", "distinct_ip", "distinct_device",
 _pop_cache: Dict[str, Tuple] = {}
 
 
-def _dataset_key() -> Tuple[str, int]:
-    from .datasource import event_snapshot_identity
+def _dataset_key() -> Tuple:
+    from .datasource import event_snapshot_identity, file_sig
     identity = event_snapshot_identity()
     if identity is not None:
         return identity
     p = data_dir() / "events_sample.json"
-    return (str(p), p.stat().st_mtime_ns)
+    return (str(p), file_sig(p))
 
 
 def _all_account_features(as_of_ts: Optional[float] = None) -> List[Dict]:

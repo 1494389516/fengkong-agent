@@ -69,7 +69,7 @@ class DecisionScaleTests(DecisionPathCase):
         load, budgeted = datasource._load_json, []
         def spy(path):
             hit = datasource._cache.get(path)
-            if path.exists() and not (hit and hit[0] == path.stat().st_mtime_ns):
+            if path.exists() and not (hit and hit[0] == datasource.file_sig(path)):
                 budgeted.append((path.name, compute_budget.current_budget() is not None))
             return load(path)
         self.write("accounts", {"u1": {"registered_at": 0}})
