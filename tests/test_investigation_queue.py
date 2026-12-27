@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import re
 import tempfile
 import time
 import unittest
@@ -178,6 +179,8 @@ class InvestigationQueueTests(unittest.TestCase):
         def create(**request):
             requests.append(json.loads(json.dumps(request)))
             reply = next(replies)
+            if callable(reply):
+                reply = reply(json.dumps(request["messages"]))
             message = SimpleNamespace(content=reply, tool_calls=None)
             if isinstance(reply, tuple):
                 call = {"id": "c1", "type": "function",
@@ -208,12 +211,16 @@ class InvestigationQueueTests(unittest.TestCase):
                            "recommended_next_step": "human"})
 
     def test_three_agents_draft_independently_then_synthesis_reports(self):
-        replies = [("feature_stats", {}), self.report("EVIDENCE-DRAFT customer-77"),
+        # Like a real model, repeat the masked identifier it was shown.
+        def draft(prompt):
+            return self.report("EVIDENCE-DRAFT " + re.search(r"UID_[0-9a-f]{16}", prompt).group())
+        replies = [("feature_stats", {}), draft,
                    self.report("COUNTER-DRAFT"), self.report("FINAL")]
         outcome, result, requests = self.investigate(replies, FK_INVESTIGATION_AGENTS="3")
         self.assertEqual(outcome["event"], "completed", (outcome, result))
         self.assertEqual(result["investigation_agents"], 3)
         self.assertEqual([d["role"] for d in result["agent_drafts"]], ["evidence", "counterevidence"])
+        self.assertIn("EVIDENCE-DRAFT customer-77", result["agent_drafts"][0]["summary"])
         self.assertIn("FINAL", result["summary"])
         self.assertEqual(result["budget_used"]["tokens"], 480)
         text = [json.dumps(r["messages"], ensure_ascii=False) for r in requests]
