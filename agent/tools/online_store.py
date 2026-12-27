@@ -72,6 +72,9 @@ def connect(*, _migration=False):
                 CREATE INDEX IF NOT EXISTS events_scope_order ON events(tenant, app, occurred_at, event_id);
                 CREATE INDEX IF NOT EXISTS events_account_order
                   ON events(tenant, app, json_extract(body, '$.uid'), occurred_at, event_id);
+                CREATE INDEX IF NOT EXISTS events_device_account
+                  ON events(tenant, app, substr(json_extract(body, '$.device_id'),1,257),
+                            json_extract(body, '$.uid'), occurred_at);
                 CREATE TABLE IF NOT EXISTS outbox (
                     decision_id TEXT PRIMARY KEY, body TEXT NOT NULL, exported INTEGER DEFAULT 0);
                 CREATE INDEX IF NOT EXISTS outbox_pending ON outbox(exported) WHERE exported=0;
@@ -159,6 +162,7 @@ def decide(event, operator, compute, *, scope, source_kind, received_at, prepare
         from ..compute_budget import (feature_budget, sql_budget,
                                       ComputeBudgetExceeded, fallback_result)
         snapshot_id = None  # Missing evidence must not look like an empty snapshot.
+        order_shadow = None
         with request_bundle():
             from ..runtime_bundle import current_bundle
             from ..engine import _active_strategy
@@ -181,11 +185,16 @@ def decide(event, operator, compute, *, scope, source_kind, received_at, prepare
             except ComputeBudgetExceeded as exc:
                 snapshot_id = None
                 record = fallback_result(evaluation, exc)
+            if evaluation.get("type") == "order":
+                from ..order_shadow import evaluate as evaluate_order_shadow
+                order_shadow = evaluate_order_shadow(db, tenant, app, evaluation)
         record.update(decision_id=str(uuid.uuid4()), tenant_id=tenant, app_id=app,
                       business_event_id=event["event_id"], feature_snapshot_id=snapshot_id,
                       event=evaluation, approver=operator, evaluated_at=time.time())
         if isinstance(prepared, PreparedDecision):
             record["device_graph_shadow"] = prepared.device_graph_shadow
+        if order_shadow is not None:
+            record["order_shadow"] = order_shadow
         blob = json.dumps(record, ensure_ascii=False, allow_nan=False)
         db.execute("INSERT INTO decisions VALUES (?,?,?,?,?,?)", (*key, fingerprint, record["decision_id"], blob))
         _fault("after_decision")

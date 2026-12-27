@@ -28,8 +28,8 @@ contracts do not change.
    This creates schemas and grants the dedicated service roles. Runtime code
    requires the expected schema version and does not execute DDL. Repeat this
    step for every tenant/app namespace using the corresponding registry/dataset.
-   Rerun it on existing installations to add new indexes, such as `outbox_pending`
-   and `investigation_tasks_status`; index creation blocks writes to that table
+   Rerun it on existing installations to add new indexes, such as `outbox_pending`,
+   `investigation_tasks_status` and `events_device_account`; index creation blocks writes to that table
    until it finishes.
 5. For a fresh installation, start the application services. For an existing
    installation, first complete the import below.

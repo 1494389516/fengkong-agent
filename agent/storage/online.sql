@@ -59,6 +59,9 @@ CREATE TABLE IF NOT EXISTS report_receipts (
 CREATE INDEX IF NOT EXISTS events_account_order
           ON events(tenant, app, (body::jsonb ->> 'uid'), occurred_at, event_id);
 
+CREATE INDEX IF NOT EXISTS events_device_account
+          ON events(tenant, app, substr(body::jsonb ->> 'device_id',1,257), (body::jsonb ->> 'uid'), occurred_at);
+
 CREATE INDEX IF NOT EXISTS events_scope_order ON events(tenant, app, occurred_at, event_id);
 
 CREATE INDEX IF NOT EXISTS integration_events_claim

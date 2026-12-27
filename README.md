@@ -379,6 +379,32 @@ GROUP BY 1;
 评估 SDK 时改用 `device_status = 'available'` 和对应命中码；误伤率需要按
 `decision_id` 关联人工复核结果，不能用正式 `pass` 代替真实标签。
 
+### 订单影子规则（只审计）
+
+所有订单判定的内部记录增加 `order_shadow`（`version: 1`），边界与上面的影子规则相同：
+不影响正式处置，也不进入引擎请求、账号历史、案件复核快照或 HTTP 响应。
+
+- `ORDER_SHARED_DEVICE`：截至下单时，同一设备上出现过至少 3 个账号（含当前账号），不限时间窗。
+  只统计在线库里的事件，不含注册记录。`device_trust` 为 `asserted` 时，设备号只是业务方上报的值。
+- `ORDER_RIGHT_AFTER_SIGNUP`：下单距 `accounts.json` 中的注册时间不超过 5 秒。
+- `account_status`、`device_status` 不是 `available` 时表示没有完整评估，不能当作正常样本。
+
+按正式处置统计命中率：
+
+```sql
+SELECT json_extract(record, '$.action') AS action, count(*) AS orders,
+       avg(EXISTS (SELECT 1 FROM json_each(record, '$.order_shadow.hits')
+                   WHERE value = 'ORDER_SHARED_DEVICE')) AS shared_device,
+       avg(EXISTS (SELECT 1 FROM json_each(record, '$.order_shadow.hits')
+                   WHERE value = 'ORDER_RIGHT_AFTER_SIGNUP')) AS right_after_signup
+FROM decisions
+WHERE json_extract(record, '$.order_shadow.version') = 1
+GROUP BY 1;
+```
+
+PostgreSQL 部署前要重新运行 `storage-migrate` 建 `events_device_account` 索引；
+没有索引时查询会变慢，超过 50ms 的订单记为 `error`。
+
 ## 图模型发布门禁
 
 图模型实验登记时绑定训练快照、artifact SHA-256 与 runtime contract。离线
