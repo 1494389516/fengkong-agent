@@ -28,6 +28,8 @@ _OTHER_OBJECT = re.compile(
 # 动词前面的主语是任务、申诉等,且动词后面没有另说提案,如"回测任务已提交"。
 _OTHER_SUBJECT = re.compile(
     r"(?:申诉|举报|投诉|材料|任务|作业|工单|订单|实验)(?:(?:当前|目前)?状态)?(?:当前|目前|现|也|都|均)?$")
+# "针对该申诉,已提交"里的申诉是处理对象,不是被提交的东西。
+_REGARDING = re.compile(r"(?:针对|对(?![账比照])|关于|基于|根据)[^,，。;；:：]{0,16}$")
 _STATUS_LABEL = re.compile(r"^(?:-|#)*(?:当前|目前|提交)?(?:状态)?$")  # "状态:"本身不是主语
 _FAILED = re.compile(r"提交(?:动作)?(?:失败|未成功|没有成功|被拒)|(?:未能|没能|没有)(?:成功)?提交")
 
@@ -57,7 +59,8 @@ def _claims_in(sentence: str, above: str) -> bool:
             named = subject if _STATUS_LABEL.match(before) else before
             if not (_NOT_ASSERTED.search(before) or _SOMEONE_ELSE.search(before)
                     or _OTHER_OBJECT.search(after) or re.search(r"[?？吗]$", after)
-                    or (_OTHER_SUBJECT.search(named) and not _ABOUT_PROPOSAL.search(after))
+                    or (_OTHER_SUBJECT.search(named) and not _REGARDING.search(named)
+                        and not _ABOUT_PROPOSAL.search(after))
                     or _retracted(clauses[index + 1:])):
                 return True
         if not _STATUS_LABEL.match(clause):
