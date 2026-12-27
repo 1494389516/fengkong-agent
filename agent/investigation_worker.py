@@ -9,15 +9,14 @@ from .case_review import new_run
 
 
 def check_model():
-    """Fail before claiming: an outage after claiming would send every case to a human."""
-    from openai import APIStatusError
+    """Fail before claiming: an outage after claiming would send every case to a human.
+
+    Listing models can succeed while completions fail, so request one output token.
+    """
     from .llm import load_config, make_client
-    try:
-        make_client(load_config()).with_options(timeout=10, max_retries=0).models.list()
-    except APIStatusError as exc:
-        # Some compatible gateways do not implement the model listing endpoint.
-        if exc.status_code not in (404, 405):
-            raise
+    cfg = load_config()
+    make_client(cfg).with_options(timeout=30, max_retries=0).chat.completions.create(
+        model=cfg['model'], messages=[{'role': 'user', 'content': 'ping'}], max_tokens=1)
 
 
 def step(context):

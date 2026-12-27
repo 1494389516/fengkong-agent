@@ -170,6 +170,17 @@ class InvestigationQueueTests(unittest.TestCase):
         self.assertEqual(result["event"], "completed", result)
         client.chat.completions.create.assert_called_once()
 
+    def test_model_check_uses_the_completion_endpoint(self):
+        client = mock.Mock()
+        client.with_options.return_value = client
+        client.chat.completions.create.side_effect = OSError("503")
+        self.add("case")
+        with mock.patch("agent.llm.load_config", return_value={"model": "m"}), \
+                mock.patch("agent.llm.make_client", return_value=client):
+            result = investigation_worker.step(self.worker)
+        self.assertEqual(result["event"], "model_unavailable")
+        self.assertEqual(self.task("case")[0], "queued")
+
     def test_model_outage_does_not_consume_attempts(self):
         self.add("case")
         with mock.patch.object(investigation_worker, "run_task") as run, \

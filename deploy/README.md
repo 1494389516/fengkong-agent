@@ -142,8 +142,8 @@ Process the queue continuously with the `investigation-worker` service. It needs
 docker compose -f deploy/compose.yaml --profile investigate up -d investigation-worker
 ```
 
-It runs only the current revision of each case, and checks that the model endpoint
-answers before claiming one, so an outage leaves the queue untouched. Failed or
+It runs only the current revision of each case, and requests one output token
+from the model before claiming one, so an outage leaves the queue untouched. Failed or
 abandoned attempts retry within the limits below. Exhausted retries, exhausted
 budgets and unfinished provider calls become `needs_human`: the workbench marks
 the case, and the reviewer decides from the evidence snapshot. Set the model in
