@@ -229,8 +229,12 @@ class ReleaseDraftTests(unittest.TestCase):
             self.approve(unsupported)
         with self.assertRaisesRegex(ValueError, "resubmit"):
             self.approve(older)
+        with self.assertRaises(PermissionError):
+            release_draft.deny(authenticate("Bearer agent"), older)
+        release_draft.deny(self.approver, older)
+        replacement = self.propose(actions.threshold_propose, {"monitor_burst_min": 10}, "too noisy")
         with data_context(self.approver):
-            self.assertEqual({a["action_id"] for a in actions.list_pending()}, {action_id, unsupported, older})
+            self.assertEqual({a["action_id"] for a in actions.list_pending()}, {action_id, unsupported, replacement})
 
 
 if __name__ == "__main__":

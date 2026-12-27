@@ -62,7 +62,7 @@ then checked against the online lists and thresholds, not the workspace's own fi
 
 ```sh
 FK_APPROVER_TOKEN=... python -m agent.release_draft --list
-FK_APPROVER_TOKEN=... python -m agent.release_draft --approve 12
+FK_APPROVER_TOKEN=... python -m agent.release_draft --approve 12   # or --deny 12
 ```
 
 This audits the approval, removes the proposal from the queue and writes

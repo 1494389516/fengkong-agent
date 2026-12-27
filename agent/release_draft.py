@@ -2,7 +2,7 @@
 
 ``python -m agent.release_draft --list`` shows the queue; ``--approve ID`` records
 the approval and writes a content-addressed request for the release controller's
-``draft`` operation. Neither step activates anything. Never registered as an Agent tool.
+``draft`` operation; ``--deny ID`` drops the proposal. Neither step activates anything. Never registered as an Agent tool.
 """
 import argparse
 import copy
@@ -15,10 +15,24 @@ from .evidence_snapshot import digest
 KINDS = ('threshold_change', 'blacklist_add', 'blacklist_remove')
 
 
-def approve(context, action_id):
+def _require_approver(context):
     context.require('proposals.approve')
     if 'agent.run' in context.attributes.get('permissions', []):
-        raise PermissionError('Agent credentials cannot approve proposals')
+        raise PermissionError('Agent credentials cannot decide proposals')
+
+
+def deny(context, action_id):
+    _require_approver(context)
+    from .tenancy import data_context
+    from .tools import actions
+    with data_context(context):
+        if actions.decide(action_id, False, operator=context.principal) is None:
+            raise ValueError('unknown proposal: %s' % action_id)
+    return {'action_id': action_id, 'denied': True}
+
+
+def approve(context, action_id):
+    _require_approver(context)
     from .tenancy import data_context
     from .tools import actions
     from .tools.datasource import atomic_write_json, audit_log_path, data_dir
@@ -119,6 +133,7 @@ def main():
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument('--list', action='store_true')
     group.add_argument('--approve', type=int, metavar='ID')
+    group.add_argument('--deny', type=int, metavar='ID')
     args = parser.parse_args()
     from .tenancy import authenticate, data_context
     context = authenticate('Bearer ' + os.environ.get('FK_APPROVER_TOKEN', ''))
@@ -128,7 +143,8 @@ def main():
         with data_context(context):
             print(json.dumps(list_pending(), ensure_ascii=False))
         return
-    print(json.dumps(approve(context, args.approve), ensure_ascii=False))
+    result = deny(context, args.deny) if args.deny is not None else approve(context, args.approve)
+    print(json.dumps(result, ensure_ascii=False))
 
 
 if __name__ == '__main__':
