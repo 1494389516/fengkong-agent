@@ -548,8 +548,15 @@ class Agent:
             last_call = self._is_last_affordable_call(
                 estimate, getattr(self, "max_response_tokens", MAX_RESPONSE_TOKENS))
             if last_call and request_tools:
-                messages = messages + [{"role": "user", "content": _LAST_CALL_HINT}]
-                estimate, max_output = self._case_request_limit(messages, request_tools, max_output)
+                # 提示放不进预算或上下文上限时不发,只靠 tool_choice=none 要求作答。
+                hinted = messages + [{"role": "user", "content": _LAST_CALL_HINT}]
+                cap = getattr(self, "context_token_budget", CONTEXT_EST_TOKEN_BUDGET)
+                if cap <= 0 or self._estimate_tokens(hinted) <= cap:
+                    try:
+                        estimate, max_output = self._case_request_limit(hinted, request_tools, max_output)
+                        messages = hinted
+                    except PermissionError:
+                        pass
             extra = {"max_tokens": max_output}
             if task is not None:
                 # UTF-8 bytes plus envelope overhead upper-bounds ordinary BPE

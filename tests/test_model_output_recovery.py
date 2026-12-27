@@ -66,6 +66,24 @@ class ModelOutputRecoveryTests(unittest.TestCase):
         self.assertEqual(requests[1]["messages"][-1]["content"], core._LAST_CALL_HINT)
         self.assertNotIn(core._LAST_CALL_HINT, [m["content"] for m in agent.messages])
 
+    def test_last_call_drops_the_hint_when_it_does_not_fit(self):
+        def tight(self, messages, tools, out):
+            if messages[-1]["content"] == core._LAST_CALL_HINT:
+                raise PermissionError("case token budget exhausted before LLM request")
+            return 100, out
+        tokens = Agent._estimate_tokens
+
+        def over_context(self, messages):
+            return 10 ** 9 if messages[-1]["content"] == core._LAST_CALL_HINT else tokens(messages)
+        roomy = lambda self, messages, tools, out: (100, out)
+        cfg = {"case_token_budget": 410, "max_response_tokens": 100}
+        for limit, estimate in ((tight, None), (roomy, over_context)):
+            with self.subTest(limit=limit), mock.patch.object(Agent, "_case_request_limit", limit), \
+                    mock.patch.object(Agent, "_estimate_tokens", estimate or Agent.__dict__["_estimate_tokens"]):
+                answer, requests, _, _ = self.ask(call("{}"), text("建议复核"), cfg=cfg)
+                self.assertEqual((answer, requests[1]["tool_choice"]), ("建议复核", "none"))
+                self.assertNotEqual(requests[1]["messages"][-1]["content"], core._LAST_CALL_HINT)
+
     def test_malformed_arguments_are_reported_instead_of_run_with_defaults(self):
         for bad in ('{"uid": "u_1', '["u_1"]'):
             with self.subTest(arguments=bad):
