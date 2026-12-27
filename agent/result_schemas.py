@@ -353,7 +353,9 @@ def project(tokenizer, name, value):
         if obj is None or isinstance(obj, bool):
             return obj
         if isinstance(obj, (int, float)):
-            if field in PUBLIC_NUMBERS and math.isfinite(obj):
+            # rule_mining prices errors with configured weights, not customer value.
+            public = field in PUBLIC_NUMBERS or name == "rule_mining" and field == "expected_loss"
+            if public and math.isfinite(obj):
                 return obj
             return tokenizer._token("TEXT", str(obj))
         return "[invalid result type withheld]"

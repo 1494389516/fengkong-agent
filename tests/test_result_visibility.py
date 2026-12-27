@@ -54,6 +54,10 @@ class ResultVisibilityTests(unittest.TestCase):
         for tool, field in (("threshold_calibrate", "expected_loss_delta"), ("graylist_metrics", "fp_cost_est")):
             self.assertNotIn("345.0", json.dumps(self.project(tool, {"result": {field: 345.0}})))
 
+    def test_rule_mining_loss_uses_configured_weights_and_is_readable(self):
+        value = {"result": {"expected_loss": 7.0, "fp_cost": 1.0, "fn_cost": 5.0}}
+        self.assertEqual(self.project("rule_mining", value), value)
+
     def test_threshold_sweep_rows_are_readable(self):
         value = {"rows": [{"value": 20, "f1": 0.9, "rule_hits_fraud": 3, "rule_hits_normal": 1}],
                  "best_by_f1": {"value": 20, "f1": 0.9}}
