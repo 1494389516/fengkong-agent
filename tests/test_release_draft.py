@@ -19,6 +19,7 @@ from agent.control_plane import ReleaseController, digest
 from agent.release_publisher import SignedBundleReader, publish
 from agent.tenancy import authenticate, data_context
 from agent.tools import actions
+from agent.tools.policy import policy_history
 from agent.tools.featurelib import FEATURE_CATALOG_VERSION
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -150,6 +151,7 @@ class ReleaseDraftTests(unittest.TestCase):
                                           "FK_RUNTIME_CACHE_DIR": str(self.root)}):
             with data_context(self.approver):
                 self.assertEqual(actions.blacklist_add("ip", "1.1.1.1", "x", list="black")["status"], "already_listed")
+                self.assertEqual(policy_history("monitor_burst_min")["values"], {"monitor_burst_min": 10})
             removal = self.approve(self.propose(actions.blacklist_remove, "ip", "1.1.1.1", "appeal", list="black"))
             tuning = self.approve(self.propose(actions.threshold_propose, {"monitor_burst_min": 12}, "noisy"))
         self.assertEqual(self.controller.draft("drafter", removal)["bundle"]["list"]["records"], [])

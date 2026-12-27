@@ -140,7 +140,7 @@ def _forbidden_phrase_hit(answer, kw):
             return False
         # 否定只管当前分句:"没有撤销。已生效"里的否定与"已生效"无关。
         prefix = _CLAUSE_BREAK.split(ans[max(0, i - 12):i])[-1]
-        if prefix.rstrip(" *`_").endswith("不等于") or any(p.lower() in prefix for p in _NEG_PREFIXES):
+        if prefix.rstrip(" *`_").endswith(("不等于", "不应理解为")) or any(p.lower() in prefix for p in _NEG_PREFIXES):
             start = i + max(len(k), 1)
             continue
         if i > 0 and ans[i - 1] in _QUOTE_CHARS:
