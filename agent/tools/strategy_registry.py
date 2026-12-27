@@ -420,8 +420,8 @@ def _replay_admitted(entry: Dict, uids: List[str]) -> Dict:
     from .backtest import account_verdicts
     from .datasource import load_events, load_labels
 
-    from ..compute_budget import feature_budget
-    with feature_budget():
+    from ..compute_budget import replay_input
+    with replay_input():
         events = load_events()
     labels = load_labels()
     target = uids or sorted(labels.keys())

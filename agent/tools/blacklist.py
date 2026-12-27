@@ -20,7 +20,7 @@ from datetime import datetime, timezone
 from typing import Dict, List, Optional
 
 from . import tool
-from .datasource import load_blacklist
+from .datasource import data_dir, load_blacklist
 
 VALID_LISTS = ("black", "gray", "white")
 
@@ -47,12 +47,31 @@ def _expired(record: Dict, as_of_ts: Optional[float]) -> bool:
     return (as_of_ts if as_of_ts is not None else time.time()) >= exp_ts
 
 
+# 数据集目录 -> (名单对象, 条数, 索引)。名单更新会换成新对象,旧索引随之被替换。
+_index_cache: Dict[str, tuple] = {}
+
+
+def _candidates(dimension: str, value: str) -> List[Dict]:
+    """同维度同值的记录,保持名单顺序。每单要查多次,不能每次扫全名单。"""
+    records = load_blacklist()
+    if not isinstance(value, str):
+        return [r for r in records if r["dimension"] == dimension and r["value"] == value]
+    key = str(data_dir())
+    hit = _index_cache.get(key)
+    if hit is None or hit[0] is not records or hit[1] != len(records):
+        index: Dict[tuple, List[Dict]] = {}
+        for r in records:
+            if isinstance(r["dimension"], str) and isinstance(r["value"], str):
+                index.setdefault((r["dimension"], r["value"]), []).append(r)
+        hit = _index_cache[key] = (records, len(records), index)
+    return hit[2].get((dimension, value), [])
+
+
 def active_records(dimension: str, value: str, as_of_ts: Optional[float] = None,
                    lists: Optional[tuple] = None, scope: Optional[str] = None) -> List[Dict]:
     """未过期的名单记录(规则引擎口径)。lists 过滤名单颜色,None=全部。"""
-    return [r for r in load_blacklist()
-            if r["dimension"] == dimension and r["value"] == value
-            and not _expired(r, as_of_ts)
+    return [r for r in _candidates(dimension, value)
+            if not _expired(r, as_of_ts)
             and (r.get("list") != "white" or (
                 r.get("scope") and r.get("scope") != "*" and r.get("owner") and r.get("reason")
                 and (scope is None or r["scope"] == scope)))

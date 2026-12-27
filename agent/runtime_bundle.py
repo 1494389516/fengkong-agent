@@ -21,8 +21,12 @@ def _file_sig(p: Path):
 
 
 def current_bundle():
+    """The verified bundle, shared between requests: callers must not modify it.
+
+    Lists and model scores make it large, and one decision reads it many times.
+    """
     state = _state.get()
-    return copy.deepcopy(state[0]['bundle']) if state and state[0] else None
+    return state[0]['bundle'] if state and state[0] else None
 
 def _check_scope(manifest):
     from .tenancy import current_context
@@ -55,7 +59,7 @@ def _load():
             entry = _verified_cache.get(cache_key)
         if entry is not None and entry['active_bytes'] == active_bytes and entry['pubkey_sig'] == pubkey_sig:
             if _file_sig(entry['bundle_path']) == entry['bundle_sig']:
-                manifest = copy.deepcopy(entry['manifest'])
+                manifest = entry['manifest']
                 _check_scope(manifest)
                 return manifest, None
     except OSError:
@@ -78,7 +82,7 @@ def _load():
                 'pubkey_sig': pubkey_sig,
                 'bundle_path': bundle_path,
                 'bundle_sig': bundle_sig,
-                'manifest': copy.deepcopy(manifest),
+                'manifest': manifest,
             }
             need_lkg = _lkg_written.get(str(cache)) != act_id or not cache.exists()
         if need_lkg:

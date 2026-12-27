@@ -115,6 +115,19 @@ def feature_budget(contract=None):
         _slots.release()
 
 
+@contextmanager
+def replay_input(contract=None):
+    """Load the shared history of a whole replay under one decision's input limits.
+
+    The deadline bounds one decision, so it does not apply to this one-off load.
+    """
+    nested = current_budget() is not None
+    with feature_budget(contract) as budget:
+        if not nested:
+            budget.deadline = math.inf
+        yield budget
+
+
 def bounded_history(rows, *, encoded=False):
     budget = current_budget()
     if budget is None:

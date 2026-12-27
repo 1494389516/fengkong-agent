@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from . import tool
 from .blacklist import active_records
-from .datasource import dataset_file_present, load_accounts
+from .datasource import account_record, dataset_file_present
 from .featurelib import account_features
 from .intel import device_info
 from .policy import active_policy
@@ -372,7 +372,7 @@ def _local_rule_eval(event: Dict[str, Any], use_current_policy: bool = False,
         if ((_on("R004") and amount >= p["r004_min_amount"]) or _on("R005")) \
                 and not dataset_file_present("accounts.json"):
             missing_data["accounts"] = "R004/R005"
-        acct = load_accounts().get(uid)
+        acct = account_record(uid)
         if acct:
             age = as_of - acct["registered_at"]
             if (_on("R004") and amount >= p["r004_min_amount"]

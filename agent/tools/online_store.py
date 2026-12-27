@@ -135,6 +135,8 @@ def decide(event, operator, compute, *, scope, source_kind, received_at, prepare
     serialized = json.dumps(event, sort_keys=True, ensure_ascii=False, allow_nan=False)
     fingerprint = hashlib.sha256((source_kind + serialized).encode()).hexdigest()
     key = (tenant, app, event["event_id"])
+    from .datasource import warm_rule_tables
+    warm_rule_tables()
     db = connect()
     try:
         begin_write(db)

@@ -163,8 +163,8 @@ def backtest(overrides: Optional[Dict] = None, uids: Optional[List[str]] = None)
         if bad_labels:
             return {"error": "标签只允许 %s,以下账号标签非法(先清洗再回测): %s" % (
                 "/".join(VALID_LABELS), ", ".join(bad_labels[:10]))}
-        from ..compute_budget import feature_budget
-        with feature_budget():
+        from ..compute_budget import replay_input
+        with replay_input():
             events = load_events()
         verdicts = account_verdicts(labels.keys(), events)
         per_account = {
