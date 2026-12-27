@@ -60,6 +60,9 @@ def _client_ip(headers, peer_ip: str) -> str:
 class BoundedThreadingHTTPServer(ThreadingHTTPServer):
     """ThreadingHTTPServer with a bounded worker semaphore to prevent thread exhaustion."""
 
+    # The default listen backlog of 5 resets connections during short bursts.
+    request_queue_size = 128
+
     def __init__(self, server_address, RequestHandlerClass, max_concurrency: int = MAX_CONCURRENCY):
         self._sem = threading.BoundedSemaphore(max(1, int(max_concurrency)))
         super().__init__(server_address, RequestHandlerClass)
