@@ -450,6 +450,12 @@ class ResultVisibilityTests(unittest.TestCase):
         ask_state.note_tool_result("rule_eval", {
             "action": "review", "source": "remote_engine", "hits": [{"rule_id": "R002", "reason": "张三"}]},
             {"event": {"uid": "u_1001", "type": "login", "ts": 86400}})
+        ask_state.note_tool_result("rule_eval", {
+            "action": "review", "source": "local_rules", "hits": [], "reason_codes": ["FEATURE_COMPUTE_BUDGET_EXCEEDED"]},
+            {"event": {"uid": "bob", "type": "login"}})
+        out = ask_state.checked_answer(question, "设备正常。")
+        self.assertIn("（账号 bob，当前策略）：特征计算超出预算，规则没有跑完", out)
+        self.assertNotIn("（账号 bob，当前策略）：判定", out)
         for uid, current in (("alice", False), ("alice", True), ("alice", True)):
             ask_state.note_tool_result("rule_eval", {"action": "pass", "source": "remote_engine", "hits": []}, {
                 "event": {"uid": uid, "type": "login", "ts": 86400}, "use_current_policy": current})

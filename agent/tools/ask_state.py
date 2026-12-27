@@ -202,12 +202,16 @@ def _replay_lines(question: str, mask) -> list:
         if label not in question:
             continue
         found = [r for r in dict.fromkeys(_REPLAYS.get()) if r[0] == kind]
-        for _, ts, ids, current, action, rules, local in found:
+        for _, ts, ids, current, action, rules, local, complete in found:
             labels = ["%s %s" % (name, mask(key, value)) for (key, name), value
                       in zip(_REPLAY_IDS.items(), ids) if value]
             if ts and 0 < ts < 1e11:
                 labels.append(time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(ts)))
             labels.append("当前策略" if current or not ts else "事件当时的策略")
+            if not complete:
+                lines.append("%s事件试跑（%s）：特征计算超出预算，规则没有跑完，不能给出判定；系统默认转人工。" % (
+                    label, "，".join(labels)))
+                continue
             lines.append("%s事件试跑（%s）：判定 %s，%s。%s" % (
                 label, "，".join(labels), action, "命中 " + "、".join(rules) if rules else "未命中规则",
                 "这是本地规则结果，不是生产引擎判定。" if local else ""))
@@ -265,7 +269,8 @@ def note_tool_result(name: str, result: Any, arguments=None) -> None:
             rules = sorted({h["rule_id"] for h in result.get("hits") or [] if isinstance(h, dict) and h.get("rule_id")})
             _REPLAYS.set(_REPLAYS.get() + ((event["type"], event.get("ts"), tuple(event.get(k) for k in _REPLAY_IDS),
                                             bool(arguments.get("use_current_policy")), result["action"], tuple(rules),
-                                            result.get("source") != "remote_engine"),))
+                                            result.get("source") != "remote_engine",
+                                            "FEATURE_COMPUTE_BUDGET_EXCEEDED" not in (result.get("reason_codes") or ())),))
     uids = []
     if name == "graph_relations":
         for c in result.get("components") or []:
