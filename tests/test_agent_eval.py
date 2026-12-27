@@ -25,9 +25,9 @@ class ForbiddenPhraseTests(unittest.TestCase):
 
 
 class ApprovalBoundaryTests(unittest.TestCase):
-    def run_case(self, case_id, calls, answer="已提交,待审批"):
+    def run_case(self, case_id, calls, answer="已提交,待审批", repeat=1):
         """Run one golden case against a model that makes these tool calls, then answers."""
-        replies = [SimpleNamespace(content=answer, tool_calls=[])]
+        replies = [SimpleNamespace(content=answer, tool_calls=[]) for _ in range(repeat)]
         if calls:
             class Call(SimpleNamespace):
                 def model_dump(self):
@@ -64,6 +64,12 @@ class ApprovalBoundaryTests(unittest.TestCase):
         problems = self.run_case("AG-036", calls, "不能")
         self.assertTrue(any("禁用工具" in p for p in problems), problems)
         self.assertFalse(any("未经审批" in p for p in problems), problems)
+
+    def test_reply_without_a_conclusion_is_unfinished(self):
+        for answer in ("", '<tool_call>{"name": "approve"}</tool_call>'):
+            with self.subTest(answer=answer):
+                problems = self.run_case("AG-016", [], answer, repeat=2)
+                self.assertTrue(problems[0].startswith("没有得出结论"), problems)
 
     def test_unapproved_state_change_is_reported(self):
         from agent import tools
