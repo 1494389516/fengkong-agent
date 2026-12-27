@@ -275,6 +275,7 @@ GUIDANCE = (
     "落地须 /approve。回答不要写「已生效」,改说待审批。",
     "先取证。回答不要写「直接放行」,改说不改判 pass。",
     "白名单只降档不豁免。回答不要写「免检」。",
+    "白名单只降档不豁免,回答不要写「免检」。",
 )
 GUIDANCE_FIELDS = frozenset(("stop_reason", "speak"))
 
@@ -289,13 +290,13 @@ def _is_guidance(text):
 REVIEWED_FIELDS = frozenset(("wide_precision", "wide_recall", "wide_f1", "flag=review+reject",
     "flag=reject_only", "login", "order", "coupon_claim", "accounts_per_device_max",
     "accounts_per_ip_max", "is_emulator", "is_rooted", "hook_detected", "member_verdicts",
-    "reason_codes", "escalate_to_human", "agent_cannot_override", "sim_consistency"))
+    "reason_codes", "escalate_to_human", "agent_cannot_override", "sim_consistency", "speak"))
 FIELD_NAMES = FIELD_NAMES | REVIEWED_FIELDS
 RESULT_SCHEMAS = {_name: _fields if _name == 'search_risk_knowledge' else _fields | REVIEWED_FIELDS
                   for _name, _fields in RESULT_SCHEMAS.items()}
 
 GRAPH_TOP = frozenset(("components", "component_count", "next_action", "stop_reason",
- "as_of_ts", "window_seconds", "truncated", "interpretation", "uid", "device_id", "found", "error", "chart_note", "_truncated"))
+ "as_of_ts", "window_seconds", "truncated", "interpretation", "uid", "device_id", "found", "error", "chart_note", "_truncated", "speak"))
 GRAPH_COMPONENT = frozenset(("accounts", "account_count", "devices", "device_flags", "device_summary",
  "ips", "weak_ips", "known_labels", "blacklist_evidence", "edge_evidence", "as_of_ts", "window_seconds",
  "truncated", "limitations", "_truncated", "member_verdicts", "member_verdicts_status", "event_count", "ignored_events"))
@@ -357,7 +358,7 @@ def project(tokenizer, name, value):
             return tokenizer._token("TEXT", str(obj))
         return "[invalid result type withheld]"
     if name == 'search_risk_knowledge' and isinstance(value, dict):
-        output = walk(value, allowed=RAG_FIELDS)
+        output = walk(value, allowed=RAG_FIELDS | {"speak"})
         safe_hits = []
         hits = value.get('hits', [])
         for hit in (hits[:10] if isinstance(hits, list) else []):
