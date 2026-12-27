@@ -18,7 +18,6 @@ import csv
 import hashlib
 import json
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Dict, List
 
 from . import tool
@@ -29,9 +28,6 @@ from .featurelib import account_features
 MODELING_COLUMNS = ("event_count", "distinct_ip", "distinct_device",
                     "coupon_claims", "order_amount_max", "min_gap_seconds",
                     "shared_device_accounts")
-OUT_DIR = Path(__file__).resolve().parent.parent.parent / "out" / "datasets"
-
-
 def dataset_fingerprint() -> str:
     """events + labels 的内容哈希:训练集与源数据绑定的指纹。"""
     h = hashlib.sha256()
@@ -189,8 +185,8 @@ def build_dataset(split_ratio: float = None):
         sp = split_datasets(split_ratio)
         if "error" in sp:
             return sp
-        rows_train, skip_train = feature_rows(sp["train_accounts"])
-        rows_eval, skip_eval = feature_rows(sp["eval_accounts"])
+        rows_train, _ = feature_rows(sp["train_accounts"])
+        rows_eval, _ = feature_rows(sp["eval_accounts"])
         train = _export(rows_train, sp["train_fingerprint"], "train")
         eval_ = _export(rows_eval, sp["eval_fingerprint"], "eval")
         return {

@@ -17,7 +17,6 @@ def build(snapshot):
     anchor = snapshot['as_of']
     entity = snapshot['entity_ref']
     rows = []; nodes = set(); seen = set(); byte_count = 0; partial = False
-    source = root / 'online.sqlite3'
     if online_available():
         db = online_reader()
         ticks = [0]

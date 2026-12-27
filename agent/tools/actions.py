@@ -43,10 +43,6 @@ def _load_pending() -> List[Dict]:
     return json.loads(p.read_text(encoding="utf-8")) if p.exists() else []
 
 
-def _save_pending(items: List[Dict]) -> None:
-    atomic_write_json(pending_actions_path(), items)
-
-
 def mutate_pending(fn):
     """在 pending 文件锁内读-改-写。fn(items) 就地修改并返回结果。"""
     p = pending_actions_path()

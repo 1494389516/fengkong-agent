@@ -12,7 +12,7 @@ agent 在建模、回测、策略分析前,应该先知道特征当前是否健�
 输出 summary:ok / warn / fail,带 dataset_fingerprint 与逐项明细。
 """
 from datetime import datetime, timezone
-from typing import Any, Dict, List
+from typing import Dict, List
 
 from . import tool
 from .dataset import dataset_fingerprint

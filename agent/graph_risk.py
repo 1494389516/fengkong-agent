@@ -11,7 +11,6 @@ import time
 from .graph_algorithms import graph_algorithm, MAX_ROWS, MAX_NODES
 from .graph_store import graph_store
 from .online_feature_store import online_feature_store
-from .tools.datasource import data_dir, file_lock
 from .storage import projection_lock
 
 FEATURE_SET="graph_risk_v1"
@@ -89,11 +88,6 @@ def ingest_observation(observation):
         except BaseException:
             invalidate()
             raise
-
-
-def recompute_device(tenant,app,device_id,generation,*,as_of=None):
-    with projection_lock():
-        return _recompute_device(tenant,app,device_id,generation,as_of=as_of)
 
 
 def _recompute_device(tenant,app,device_id,generation,*,as_of=None,_snapshot=None,_computed=None):

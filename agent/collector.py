@@ -3,7 +3,7 @@
 MAC verification authenticates a provisioned installation, never a human or a
 fraud label. App Attest is a separate optional server policy and verdict.
 """
-from .storage import postgres, begin_write, local_schema, table_names, order_column, json_text
+from .storage import begin_write, local_schema, table_names
 import base64
 import hashlib
 import hmac
@@ -209,10 +209,6 @@ def get_observation(evidence_id, context):
             return json.loads(row[0])
         finally:
             db.close()
-
-
-def enrich_business_event(event, context, connection=None):
-    return _bound_event(event, context, connection)[0]
 
 
 def prepare_business_decision(event, context, connection, received_at):

@@ -24,7 +24,7 @@
 import hashlib
 import json
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Dict, List, Optional
 
 from . import tool
 from .datasource import atomic_write_json, data_dir, load_labels

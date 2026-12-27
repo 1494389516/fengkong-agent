@@ -58,7 +58,6 @@ class RouterAndPacksTests(unittest.TestCase):
         ag.tool_pack = tool_pack
         ag._auto_route = auto_route
         ag._case_routed_pack = None
-        ag._last_route = None
         ag._versions = {}
         ag._scope_identity = None
 

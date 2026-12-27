@@ -7,8 +7,7 @@
   input_fingerprint / decision / hits / degraded / approver / timestamp
 
 写入方:
-  - serve.py /decide(生产决策路径,approver="serve")
-  - 其他判定路径按需调用 write_lineage(approver 注明来源)
+  - serve.py /decide 经 online_store 的 outbox 导出(approver="serve")
 回放(replay)不写血缘 —— 回放是反事实,零副作用纪律优先。
 
 查询方:
@@ -18,7 +17,7 @@
 """
 import json
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict
 
 from . import tool
 from .datasource import data_dir
@@ -37,39 +36,6 @@ def _lineage_path():
 def event_fingerprint(event: Dict[str, Any]) -> str:
     from ..replay import event_fingerprint as _fp
     return _fp(event)
-
-
-def write_lineage(event: Dict[str, Any], decision: Dict[str, Any],
-                  approver: str = "serve") -> str:
-    """落一条生产决策血缘。decision 须含 action/hits/policy_version/source;
-    返回 decision_id。尽力而为:血缘写失败不掀翻决策路径。"""
-    fp = event_fingerprint(event)
-    rec = {
-        "decision_id": "%s-%s" % (fp, _now_iso()[:19].replace(":", "")),
-        "event_id": fp,
-        "uid": event.get("uid"),
-        "engine_source": decision.get("source", "local_rules"),
-        "policy_version": decision.get("policy_version"),
-        "strategy_version": decision.get("strategy_version"),
-        "model_version": decision.get("model_version"),
-        "feature_snapshot_version": decision.get("feature_snapshot_version"),
-        "input_fingerprint": fp,
-        "decision": decision.get("action"),
-        "hits": decision.get("hits", []),
-        "decision_combine": decision.get("decision_combine"),
-        "combine_score": decision.get("combine_score"),
-        "degraded": bool(decision.get("degraded")),
-        "reason_codes": decision.get("reason_codes") or [],
-        "escalate_to_human": bool(decision.get("escalate_to_human")),
-        "approver": approver,
-        "timestamp": _now_iso(),
-    }
-    try:
-        from .datasource import append_jsonl
-        append_jsonl(_lineage_path(), rec)
-    except Exception:  # noqa: BLE001
-        pass
-    return rec["decision_id"]
 
 
 def _load_lineage() -> list:

@@ -3,7 +3,7 @@
 PostgreSQL and the local SQLite adapter preserve the same atomic business
 boundary. Read/check/write decision transactions serialize within a namespace.
 """
-from ..storage import (postgres, begin_write, local_schema, table_names, order_column, json_text,
+from ..storage import (postgres, begin_write, order_column, json_text,
                        namespace)
 from ..storage.write_queue import QueuedConnection, share_export
 import hashlib
@@ -13,7 +13,6 @@ import sqlite3
 import threading
 import time
 import uuid
-from contextlib import contextmanager
 from dataclasses import dataclass
 
 from .datasource import data_dir, account_evidence_reader

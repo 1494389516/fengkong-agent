@@ -200,8 +200,7 @@ new inference on the same revision (new accounting and task ID):
 python -m agent.investigation_worker --new-run-case CASE_ID --revision 2
 ```
 
-This is a **new run**, not continuation of an ambiguous billed call. A legacy
-JSON CheckpointStore interrupt/resume is not a production authorization endpoint.
+This is a **new run**, not continuation of an ambiguous billed call.
 The investigator never uses its completed JSON files as completion authority.
 
 `docker compose -f deploy/compose.yaml --profile investigate up -d case-review`

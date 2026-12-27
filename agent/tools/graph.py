@@ -16,7 +16,7 @@ from . import tool
 from .charts import LABEL_COLORS, PALETTE, _save, _t, plt
 from .datasource import load_events, load_labels
 from .blacklist import active_records
-from .intel import device_risk_flags, device_type_summary, ip_info
+from .intel import device_risk_flags, device_type_summary
 
 MAX_DRAW_COMPONENTS = 9  # 最多画的分量面板数:每个分量独立一个子图,超出只画最大的前 N 个
 

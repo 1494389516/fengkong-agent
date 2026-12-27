@@ -2,7 +2,7 @@
 
 The legacy class name remains compatible; the configured backend owns connections.
 """
-from .storage import postgres, begin_write, local_schema, table_names, order_column, json_text
+from .storage import postgres, begin_write, order_column
 import sqlite3
 import time
 from .tools.datasource import data_dir
@@ -74,15 +74,6 @@ class SQLiteGraphStore:
             row=db.execute("SELECT MAX(recorded_at) FROM observations WHERE tenant=? AND app=?",
                            (tenant,app)).fetchone()
             return row[0]
-        finally: db.close()
-
-    def devices_for_uid(self,tenant,app,uid):
-        if not uid:
-            return []
-        db=self.connect()
-        try:
-            return db.execute("""SELECT DISTINCT device_id,entity_generation FROM observations
-                WHERE tenant=? AND app=? AND uid=?""",(tenant,app,uid)).fetchall()
         finally: db.close()
 
     def mark_scope_dirty(self,tenant,app):

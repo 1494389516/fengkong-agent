@@ -4,7 +4,6 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
-import subprocess
 
 FILES=('report_contract.py','generated_contract.py','business_contract.py',
        'report-upload.schema.json','business-risk-event.schema.json','decision-request.schema.json')

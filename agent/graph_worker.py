@@ -4,7 +4,6 @@ import json
 import signal
 import sys
 import threading
-import time
 
 from .graph_risk import consume_pending
 from .event_bus import event_bus
