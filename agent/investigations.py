@@ -334,7 +334,7 @@ def run_task(task_id, context, *, agent_factory=None, current_only=False):
             if hasattr(agent, 'reset'):
                 agent.reset()
             agent._scope_identity = (scope.principal, scope.tenant, scope.dataset,
-                                     tuple(sorted(scope.capabilities)), scope.expires_at)
+                                     tuple(sorted(scope.capabilities)), tuple(sorted(scope.levels)), scope.expires_at)
             agent._run_ledger = ledger
             agent._case_id = task_id
             agent._trajectory = {'run_id':task_id, 'trust':[], 'tools':[]}

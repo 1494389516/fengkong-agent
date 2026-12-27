@@ -18,3 +18,5 @@ jobs:
         run: python -m unittest discover -s tests -v
       - name: Check agent tool routing against golden cases
         run: python eval/agent_eval.py --offline
+      - name: Check the command-line Agent starts and enforces its scope
+        run: python eval/cli_smoke.py

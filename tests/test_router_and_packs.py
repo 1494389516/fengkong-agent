@@ -147,7 +147,7 @@ class RouterAndPacksTests(unittest.TestCase):
     def test_scope_changes_reset_history_route_and_trajectory(self, _data_dir):
         base = RequestScope("alice", "tenant", "dataset", ("account_profile",), time.time() + 600)
         for field, value in [("principal", "bob"), ("tenant", "other"), ("dataset", "new"),
-                             ("capabilities", ()), ("expires_at", base.expires_at + 60)]:
+                             ("capabilities", ()), ("levels", ("read",)), ("expires_at", base.expires_at + 60)]:
             with self.subTest(field=field):
                 ag, _ = self._make_stub_agent()
                 ag.ask("排查共享设备团伙关联关系", scope=base)

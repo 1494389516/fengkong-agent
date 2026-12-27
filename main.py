@@ -23,6 +23,7 @@ from contextlib import contextmanager
 
 from agent.core import Agent
 from agent.tools import actions, schemas
+from agent.tools.datasource import data_dir
 
 
 def _fmt_round_usage(u):
@@ -73,14 +74,14 @@ def cli_scope(tenant, dataset, capabilities):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--tenant', default='local')
-    parser.add_argument('--dataset', default=os.environ.get('FK_DATA_DIR', 'data'))
+    parser.add_argument('--dataset', default=str(data_dir()))
     parser.add_argument('--capabilities', default='read,simulate')
     args = parser.parse_args(argv)
-    with cli_scope(args.tenant, args.dataset, args.capabilities.split(',')):
-        return _session()
+    with cli_scope(args.tenant, args.dataset, args.capabilities.split(',')) as scope:
+        return _session(scope)
 
 
-def _session():
+def _session(scope):
     production = os.environ.get('FK_ENV', '').lower() in ('prod', 'production')
     if not production and actions.recover_approval_transaction():
         print("[恢复] 检测到未完成审批事务,已回滚到审批前状态。")
@@ -212,6 +213,7 @@ def _session():
                 on_tool=lambda name, args: print("  [工具] %s(%s)" % (name, args)),
                 on_usage=lambda u: print(_fmt_round_usage(u)),
                 on_notice=lambda msg: print("  [上下文] %s" % msg),
+                scope=scope,
             )
         except Exception as exc:
             print("\n  [错误] %s: %s" % (type(exc).__name__, exc))
