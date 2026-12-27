@@ -60,6 +60,10 @@ def main() -> int:
     assert '"error"' in result and not pending, (result, pending)
     _, result, pending = run("read,simulate,propose", "blacklist_add", proposal, question)
     assert [p["value"] for p in pending] == [proposal["value"]], (result, pending)
+    with mock.patch.dict(os.environ, {"FK_DATASET": "gen", "FK_ENV": ""}), \
+            mock.patch.object(cli_main, "_session", side_effect=lambda scope: scope.dataset):
+        os.environ.pop("FK_DATA_DIR", None)
+        assert cli_main.main([]) == str(ROOT / "data" / "gen"), "FK_DATASET=gen was ignored"
     print("[PASS] cli_smoke: the CLI starts, reads data and enforces its capability levels")
     return 0
 

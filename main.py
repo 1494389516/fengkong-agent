@@ -23,6 +23,7 @@ from contextlib import contextmanager
 
 from agent.core import Agent
 from agent.tools import actions, schemas
+from agent.tools.datasource import data_dir
 
 
 def _fmt_round_usage(u):
@@ -73,7 +74,7 @@ def cli_scope(tenant, dataset, capabilities):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--tenant', default='local')
-    parser.add_argument('--dataset', default=os.environ.get('FK_DATA_DIR', 'data'))
+    parser.add_argument('--dataset', default=str(data_dir()))
     parser.add_argument('--capabilities', default='read,simulate')
     args = parser.parse_args(argv)
     with cli_scope(args.tenant, args.dataset, args.capabilities.split(',')) as scope:
