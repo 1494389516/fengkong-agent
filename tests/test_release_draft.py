@@ -109,7 +109,7 @@ class ReleaseDraftTests(unittest.TestCase):
         self.assertEqual(json.loads((self.data / "blacklist.json").read_text()), [])
         audit = json.loads((self.data / "audit.jsonl").read_text().splitlines()[-1])
         self.assertEqual((audit["decided_by"], audit["applied_detail"]),
-                         ("approver", {"release_request": request["request_digest"], "activated": False}))
+                         ("approver", {"release_request": request, "activated": False}))
 
         active = self.controller.snapshot()["active"]
         draft = self.controller.draft("drafter", request)
@@ -171,6 +171,17 @@ class ReleaseDraftTests(unittest.TestCase):
         self.activate_base(strategy={"strategy_thresholds": {"monitor_burst_min": 6}})
         with self.assertRaisesRegex(ValueError, "strategy overrides"):
             self.controller.draft("drafter", request)
+
+    def test_failed_approval_leaves_no_request_and_a_lost_file_is_recoverable(self):
+        action_id = self.blacklist()
+        with mock.patch.object(actions, "append_jsonl", side_effect=OSError("disk full")), \
+                self.assertRaises(OSError):
+            self.approve(action_id)
+        self.assertFalse((self.data / "release_requests").exists())
+        request = self.approve(action_id)
+        shutil.rmtree(self.data / "release_requests")
+        self.assertEqual(self.approve(action_id), request)
+        self.assertEqual(len((self.data / "audit.jsonl").read_text().splitlines()), 1)
 
     def test_blacklist_removal_drops_only_the_named_record(self):
         rows = [{"dimension": "ip", "value": v, "list": "black", "reason": "x"} for v in ("1.1.1.1", "2.2.2.2")]

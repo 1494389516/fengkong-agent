@@ -66,7 +66,8 @@ FK_APPROVER_TOKEN=... python -m agent.release_draft --approve 12
 ```
 
 This audits the approval, removes the proposal from the queue and writes
-`release_requests/<digest>.json`; no list or threshold changes. Pass that JSON to the
+`release_requests/<digest>.json`; no list or threshold changes. Rerun it to restore a lost
+file from the audit log. Pass that JSON to the
 controller as `{"operation":"draft","token":"...","request":{...}}`. The controller copies the
 active bundle, applies only the approved change and records it as a `Proposal`. Every
 transition above still applies, and the drafter cannot approve it.

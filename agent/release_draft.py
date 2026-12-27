@@ -21,9 +21,7 @@ def approve(context, action_id):
         raise PermissionError('Agent credentials cannot approve proposals')
     from .tenancy import data_context
     from .tools import actions
-    from .tools.datasource import atomic_write_json, data_dir
-    written = {}
-
+    from .tools.datasource import atomic_write_json, audit_log_path, data_dir
     def release(action, approver):
         kind = action.get('kind', 'blacklist_add')
         if kind not in KINDS:
@@ -35,16 +33,23 @@ def approve(context, action_id):
             # Expiry counts from approval, not from whenever the draft is built.
             request['record'] = actions.list_record(action)
         request['request_digest'] = digest(request)
+        return {'release_request': request, 'activated': False}
+
+    with data_context(context):
+        actions.decide(action_id, True, operator=context.principal, on_release=release)
+        # Export only what the committed audit holds, so a failed approval leaves no request
+        # and rerunning the command recovers a missing file.
+        rows = [json.loads(line) for line in audit_log_path().read_text(encoding='utf-8').splitlines()
+                if line.strip()] if audit_log_path().exists() else []
+        request = next((row['applied_detail']['release_request'] for row in reversed(rows)
+                        if row.get('decision') == 'approve' and row['action'].get('action_id') == action_id
+                        and 'release_request' in (row.get('applied_detail') or {})), None)
+        if request is None:
+            raise ValueError('unknown proposal: %s' % action_id)
         path = data_dir() / 'release_requests' / (request['request_digest'] + '.json')
         path.parent.mkdir(parents=True, exist_ok=True)
         atomic_write_json(path, request)
-        written.update(path=str(path), request=request)
-        return {'release_request': request['request_digest'], 'activated': False}
-
-    with data_context(context):
-        if actions.decide(action_id, True, operator=context.principal, on_release=release) is None:
-            raise ValueError('unknown proposal: %s' % action_id)
-    return written
+    return {'path': str(path), 'request': request}
 
 
 def apply_request(bundle, request, scope):
