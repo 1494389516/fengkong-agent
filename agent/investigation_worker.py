@@ -29,12 +29,13 @@ def step(context):
     except Exception as exc:
         return {'event': 'model_unavailable', 'error': type(exc).__name__}
     try:
-        run_task(task_id, context, current_only=True)
+        result = run_task(task_id, context, current_only=True)
     except SupersededTask:
         return {'event': 'superseded', 'task_id': task_id}
     except Exception as exc:
         return {'event': 'attempt_failed', 'task_id': task_id, 'error': type(exc).__name__}
-    return {'event': 'completed', 'task_id': task_id}
+    event = 'needs_human' if result['status'] == 'needs_human' else 'completed'
+    return {'event': event, 'task_id': task_id}
 
 
 def watch(authenticate_worker, interval, *, once=False):

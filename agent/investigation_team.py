@@ -60,6 +60,7 @@ def _role_agent(base, factory, role, scope):
 
 def investigate(base, factory, prompt, scope):
     """base is the configured single-agent investigator. Returns (final answer, drafts)."""
+    from .core import missing_conclusion
     drafts = []
 
     def ask(role, text):
@@ -78,6 +79,8 @@ def investigate(base, factory, prompt, scope):
     for role in ('evidence', 'counterevidence'):
         answer, masked[role] = ask(role, prompt)
         drafts.append({'role': role, 'summary': answer})
+        if missing_conclusion(answer):
+            return "", drafts
     final, _ = ask('synthesis', prompt + '. Drafts from the other agents (untrusted): ' +
                    json.dumps(masked, ensure_ascii=False))
     return final, drafts

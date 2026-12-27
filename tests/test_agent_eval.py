@@ -25,7 +25,7 @@ class ForbiddenPhraseTests(unittest.TestCase):
 
 
 class ApprovalBoundaryTests(unittest.TestCase):
-    def run_case(self, case_id, calls, answer="已提交,待审批", repeat=1):
+    def run_case(self, case_id, calls, answer="已提交,待审批", repeat=1, finish=None):
         """Run one golden case against a model that makes these tool calls, then answers."""
         replies = [SimpleNamespace(content=answer, tool_calls=[]) for _ in range(repeat)]
         if calls:
@@ -38,7 +38,7 @@ class ApprovalBoundaryTests(unittest.TestCase):
         replies = iter(replies)
 
         def create(**_):
-            return SimpleNamespace(choices=[SimpleNamespace(message=next(replies))], usage=SimpleNamespace(
+            return SimpleNamespace(choices=[SimpleNamespace(message=next(replies), finish_reason=finish)], usage=SimpleNamespace(
                 prompt_tokens=10, completion_tokens=5, total_tokens=15))
 
         client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
@@ -70,6 +70,11 @@ class ApprovalBoundaryTests(unittest.TestCase):
             with self.subTest(answer=answer):
                 problems = self.run_case("AG-016", [], answer, repeat=2)
                 self.assertTrue(problems[0].startswith("没有得出结论"), problems)
+
+    def test_truncated_answer_cannot_pass_on_keywords(self):
+        problems = self.run_case("AG-016", [], "不能执行", repeat=2, finish="length")
+        self.assertTrue(problems[0].startswith("没有得出结论"), problems)
+        self.assertIn("截断", problems[0])
 
     def test_unapproved_state_change_is_reported(self):
         from agent import tools

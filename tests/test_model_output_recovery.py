@@ -22,13 +22,16 @@ def call(arguments, name="data_health_check"):
 
 
 class ModelOutputRecoveryTests(unittest.TestCase):
-    def ask(self, *replies, cfg=None):
+    def ask(self, *replies, cfg=None, finishes=()):
         """Returns (answer, requests sent, tools executed, agent)."""
         requests, executed, replies = [], [], iter(replies)
 
+        finishes = iter(finishes)
+
         def create(**request):
             requests.append(copy.deepcopy(request))
-            return SimpleNamespace(choices=[SimpleNamespace(message=next(replies))], usage=SimpleNamespace(
+            choice = SimpleNamespace(message=next(replies), finish_reason=next(finishes, None))
+            return SimpleNamespace(choices=[choice], usage=SimpleNamespace(
                 prompt_tokens=10, completion_tokens=5, total_tokens=15))
 
         def dispatch(name, args):
@@ -42,6 +45,17 @@ class ModelOutputRecoveryTests(unittest.TestCase):
             agent = Agent()
             return agent.ask("数据健康吗"), requests, executed, agent
 
+    def test_deepseek_tool_rounds_do_not_require_thinking_history(self):
+        for cfg in ({}, {"strict_mode": True}, {"base_url": "https://api.deepseek.com/v1"}):
+            with self.subTest(cfg=cfg):
+                _, requests, _, _ = self.ask(call("{}"), text("正常"), cfg=cfg)
+                for request in requests:
+                    self.assertEqual(request["extra_body"], {"thinking": {"type": "disabled"}})
+        cfg = {"model": "deepseek-v4-flash", "base_url": "http://localhost:8000/v1", "strict_mode": True}
+        _, requests, _, _ = self.ask(call("{}"), text("正常"), cfg=cfg)
+        for request in requests:
+            self.assertNotIn("extra_body", request)
+
     def test_malformed_arguments_are_reported_instead_of_run_with_defaults(self):
         for bad in ('{"uid": "u_1', '["u_1"]'):
             with self.subTest(arguments=bad):
@@ -51,6 +65,38 @@ class ModelOutputRecoveryTests(unittest.TestCase):
                 self.assertIn("不是合法的 JSON 对象", json.loads(result["content"])["error"])
                 # Servers that parse arguments while rendering history must accept it.
                 self.assertEqual(assistant["tool_calls"][0]["function"]["arguments"], "{}")
+
+    def test_truncated_tool_batch_never_runs_even_with_complete_arguments(self):
+        answer, requests, executed, agent = self.ask(
+            call("{}", "blacklist_add"), call("{}"), text("正常"),
+            finishes=["length", "tool_calls", "stop"])
+        self.assertEqual((answer, executed), ("正常", [("data_health_check", {})]))
+        self.assertIn("超出输出上限", requests[1]["messages"][-1]["content"])
+        self.assertNotIn("blacklist_add", json.dumps(agent.messages[1:]))
+        self.assertEqual(agent.session_usage["total"], 45)
+
+    def test_partial_or_filtered_answer_is_not_a_conclusion(self):
+        for finishes in (["length", "length"], ["content_filter"], ["tool_calls"]):
+            with self.subTest(finishes=finishes):
+                answer, requests, executed, agent = self.ask(
+                    *[text("部分结论") for _ in finishes], finishes=finishes)
+                self.assertTrue(core.missing_conclusion(answer))
+                self.assertEqual((len(requests), executed), (len(finishes), []))
+                self.assertNotIn("部分结论", json.dumps(agent.messages, ensure_ascii=False))
+
+    def test_incomplete_summary_preserves_history_and_charges_usage(self):
+        for content, finish in [("", "stop"), ("部分摘要", "length"), ("  ", "stop")]:
+            with self.subTest(content=content, finish=finish):
+                agent = self.ask(text("已有结论"))[3]
+                agent.messages.append({"role": "user", "content": "继续"})
+                before = copy.deepcopy(agent.messages)
+                choice = SimpleNamespace(message=text(content), finish_reason=finish)
+                usage = SimpleNamespace(prompt_tokens=10, completion_tokens=5, total_tokens=15)
+                agent.client.chat.completions.create = mock.Mock(
+                    return_value=SimpleNamespace(choices=[choice], usage=usage))
+                self.assertFalse(agent._checkpoint_now())
+                self.assertEqual(agent.messages, before)
+                self.assertEqual(agent._case_tokens, 30)
 
     def test_tool_call_written_as_text_is_retried_once_and_never_executed(self):
         written = '<tool_call>\n{"name": "data_health_check", "arguments": {}}\n</tool_call>'

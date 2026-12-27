@@ -375,6 +375,7 @@ def run_task(task_id, context, *, agent_factory=None, current_only=False):
                 if investigation_team.enabled(ledger):
                     summary, drafts = investigation_team.investigate(agent, agent_factory, prompt, scope)
                 else:
+                    agent._answer_on_last_round = True
                     summary = agent.ask(prompt, scope=scope)
             from .rag.reporting import citation_audit, claim_evidence_audit
             from .rag.workflow import retrieval_audit
@@ -410,6 +411,10 @@ def run_task(task_id, context, *, agent_factory=None, current_only=False):
             from .claims import audit_event_claims, eligibility
             result['event_claim_audit'] = audit_event_claims(report, snapshot)
             result.update(eligibility(report, result['event_claim_audit'], entailment_result))
+            if report is None:
+                # Replaying a committed model step would only recover the same invalid reply.
+                result.update(status='needs_human', workflow_status='needs_human',
+                              reason='invalid_report', summary=None)
             result['investigation_agents'] = 3 if drafts else 1
             if drafts:
                 result['agent_drafts'] = drafts
