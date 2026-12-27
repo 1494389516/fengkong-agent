@@ -1,6 +1,5 @@
 """Durable decision-triggered investigations, with immutable evidence snapshots."""
-from .storage import postgres, begin_write, local_schema, table_names, order_column, json_text
-import hashlib
+from .storage import postgres, begin_write, order_column, json_text
 import json
 import time
 import uuid
@@ -80,10 +79,9 @@ def _db(*, readonly=False, _migration=False):
 def consume_decision_outbox(limit=100):
     if type(limit) is not int or not 1 <= limit <= 1000:
         raise ValueError('projection limit must be 1..1000')
-    import sqlite3
     from .tools.datasource import data_dir
     from .storage import online_available, online_reader, schema
-    source = data_dir() / 'online.sqlite3'
+    data_dir()  # 校验租户与数据集绑定
     if not online_available():
         return 0
     db=_db()

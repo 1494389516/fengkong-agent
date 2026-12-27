@@ -43,10 +43,6 @@ class SQLiteOnlineFeatureStore:
             generation TEXT,feature_set TEXT,body TEXT,computed_at REAL)''')
         return db
 
-    def put(self,tenant,app,entity_type,entity_id,generation,feature_set,body,*,computed_at=None):
-        return self.put_many(tenant,app,entity_type,entity_id,generation,
-                             {feature_set:body},computed_at=computed_at)
-
     def put_many(self,tenant,app,entity_type,entity_id,generation,values,*,computed_at=None):
         if not values or any(not isinstance(body,dict) for body in values.values()):
             raise ValueError("feature bodies must be dicts")

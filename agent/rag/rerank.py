@@ -4,7 +4,6 @@ This is intentionally not a semantic-entailment model. It reorders retrieved
 candidates using domain metadata and query intent, and exposes score components
 for evaluation/debugging.
 """
-import re
 from .store import tokens
 
 _CAVEAT_TERMS = ("误报", "合法", "正常", "边界", "不能", "能否证明", "能否确认",

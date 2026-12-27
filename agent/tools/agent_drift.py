@@ -16,7 +16,7 @@
 import json
 import math
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict
 
 from . import tool
 from .datasource import data_dir, load_decisions

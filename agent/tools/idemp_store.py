@@ -98,16 +98,6 @@ def begin(fp: str) -> str:
         return "compute"
 
 
-def wait_done(fp: str, timeout: float = 15.0) -> Optional[Dict]:
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        pub = lookup(fp)
-        if pub is not None:
-            return pub
-        time.sleep(0.05)
-    return None
-
-
 def complete(fp: str, public: Dict, input_fingerprint: str = "") -> None:
     p = idemp_path()
     with file_lock(p):
@@ -117,16 +107,6 @@ def complete(fp: str, public: Dict, input_fingerprint: str = "") -> None:
                      "completed_at": time.time()}
         _prune(store)
         atomic_write_json(p, store)
-
-
-def abort(fp: str) -> None:
-    p = idemp_path()
-    with file_lock(p):
-        store = _load()
-        rec = store.get(fp)
-        if rec and rec.get("status") == "computing" and rec.get("pid") == os.getpid():
-            store.pop(fp, None)
-            atomic_write_json(p, store)
 
 
 def _pid_alive(pid) -> bool:

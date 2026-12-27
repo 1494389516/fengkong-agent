@@ -154,7 +154,6 @@ class Agent:
         self._case_tokens = 0
         self._case_id = uuid.uuid4().hex
         self._submitted: List = []  # 本案例真正进入待审批队列的提案编号
-        from . import governance
         self._trajectory = {"run_id":self._case_id, "trust":[], "tools":[]}
         self._asks_since_ckpt = 0
         # ⑦ 脱敏:token 映射跨轮复用(同值同 token,LLM 才能跨轮关联同一账号)
@@ -179,7 +178,6 @@ class Agent:
             and not os.environ.get(_packs.PACK_ENV)
         )
         self._case_routed_pack: Optional[str] = None
-        self._last_route: Optional[Dict[str, Any]] = None
         self._versions = _ver_snapshot(self._limits())
 
     # ③ 案例隔离:清空对话历史只留 system,让下一个案例在干净上下文里跑。
@@ -192,8 +190,6 @@ class Agent:
         self._case_id = uuid.uuid4().hex
         self._submitted = []
         self._case_routed_pack = None
-        self._last_route = None
-        from . import governance
         self._trajectory = {"run_id":self._case_id, "trust":[], "tools":[]}
         if getattr(self, "_privacy", False):
             self._tok = Tokenizer()
@@ -237,7 +233,6 @@ class Agent:
             if on_notice:
                 on_notice("自适应路由: 追问超出 %s,放宽到 pack=%s" % (routed, base_pack))
             return base_pack
-        self._last_route = suggestion["route"]
         if suggestion["pack"] is None:
             return base_pack
         self._case_routed_pack = suggestion["pack"]

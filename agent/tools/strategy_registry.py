@@ -20,7 +20,7 @@ champion 模型信号,由引擎层独立注入,不受 rules 字段裁剪。
 """
 import json
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Dict, List, Optional
 
 from . import tool
 from .datasource import atomic_write_json, data_dir

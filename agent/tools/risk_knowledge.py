@@ -1,6 +1,5 @@
 """Read-only RAG tools; dataset and task scope are server-owned."""
 import json
-import sqlite3
 from contextlib import closing
 from datetime import datetime, timezone
 
@@ -106,7 +105,7 @@ def get_event_evidence(event_id):
     from agent.tenancy import current_context
     state = investigation_state()
     ctx = current_context()
-    path = data_dir() / 'online.sqlite3'
+    data_dir()  # 校验租户与数据集绑定
     if state:
         frozen = state['snapshot'].get('event_evidence')
         if frozen is not None:

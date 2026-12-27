@@ -114,11 +114,6 @@ def _circuit_acquire(key=None):
         return None
 
 
-def _circuit_allow_remote(key=None) -> bool:
-    # Compatibility for diagnostic callers; evaluation always carries a lease.
-    return _circuit_acquire(key) is not None
-
-
 def _circuit_on_success(key=None, lease=None) -> None:
     with _circuit_lock:
         state = _circuit_state(key)
@@ -439,18 +434,6 @@ def _model_score_local(uid: str):
         return None
     s = data.get(uid)
     return _validate_score(s) if uid in data else None
-
-
-def _model_score_remote(uid: str, event: Dict[str, Any]):
-    """远程模型服务(FK_ENGINE_MODEL_URL):POST {"uid","event"} ->
-    {"score": 0~1}。传输或校验失败向调用方抛出,由组件状态公开降级。"""
-    url = os.environ.get(MODEL_URL_ENV)
-    if not url:
-        return None
-    raw = _post_json(url, {"uid": uid, "event": event})
-    if not isinstance(raw, dict):
-        raise ValueError("invalid_score: model response must be object")
-    return _validate_score(raw.get("score"))
 
 
 def _apply_model_signal(result: Dict[str, Any], event: Dict[str, Any],

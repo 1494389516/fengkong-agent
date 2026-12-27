@@ -12,7 +12,7 @@ execute 级调用由 capability 层留 security audit。
 """
 import json
 from datetime import datetime, timezone
-from typing import Dict, List, Optional
+from typing import Dict, List
 
 from . import tool
 from .datasource import data_dir

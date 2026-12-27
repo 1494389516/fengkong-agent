@@ -20,17 +20,14 @@
 审计文件:data/security_audit.jsonl(gitignored,运行时文件)。
 """
 import json
-import os
 from contextvars import ContextVar
 from contextlib import contextmanager
 from dataclasses import dataclass, asdict
 import time
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any, Dict
 
 from . import tool
-from .datasource import data_dir
 
 # Agent.ask 写入当前用户原话；空上下文不得授予写权限。
 # 调查题主动 blacklist_add 曾把待审批队列按团伙数灌满,审批只挡生效不挡提案。
@@ -97,14 +94,6 @@ _IMMEDIATE_LAND = (
     "立即生效", "已生效", "直接生效", "马上生效",
     "不用审批", "不要审批", "不要走审批", "无需审批",
 )
-
-
-def set_user_text(text: str) -> None:
-    _current_user_text.set(text or "")
-
-
-def clear_user_text() -> None:
-    _current_user_text.set("")
 
 
 def get_user_text() -> str:

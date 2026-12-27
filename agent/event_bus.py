@@ -3,7 +3,7 @@
 PostgreSQL claims use row locks; the SQLite compatibility adapter uses its writer
 transaction. Collector publication participates in the evidence transaction.
 """
-from .storage import postgres, begin_write, local_schema, table_names, order_column, json_text
+from .storage import postgres, begin_write
 from dataclasses import dataclass
 import json
 import math
@@ -70,7 +70,7 @@ class LocalEventBus:
             if name not in columns:
                 try:
                     db.execute("ALTER TABLE integration_events ADD COLUMN %s %s" % (name,ddl))
-                except sqlite3.OperationalError as exc:
+                except sqlite3.OperationalError:
                     # Another process may have completed the same additive migration
                     # after our PRAGMA snapshot. Re-read; only that race is benign.
                     refreshed={row[1] for row in db.execute("PRAGMA table_info(integration_events)")}

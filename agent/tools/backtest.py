@@ -19,7 +19,6 @@ from . import policy
 from . import rules
 from .datasource import load_accounts, load_events, load_labels
 from .label_lifecycle import label_fingerprint
-from .rules import rule_eval
 
 # 误伤流失系数:被误拦的正常账号流失概率的保守估计。只用于期望损失的
 # 排序比较(哪个阈值更亏),不是财务口径 —— 真实流失率应由业务侧回填。

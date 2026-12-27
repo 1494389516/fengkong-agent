@@ -78,7 +78,7 @@ PACKS: Dict[str, Optional[FrozenSet[str]]] = {
 }
 
 # 请求上下文工具包；未设置时视为 full（仅发送面，非授权凭据）。
-# Agent / CLI 会显式 set_active_pack。
+# Agent 每次提问用 request_pack 设置。
 _active_pack = ContextVar("fk_tool_pack", default="full")
 
 
@@ -91,14 +91,6 @@ def normalize(pack: Optional[str]) -> str:
 
 def current() -> str:
     return _active_pack.get()
-
-
-def set_active_pack(pack: str) -> Dict:
-    """切换当前上下文发送面，返回包名与工具数。"""
-    name = normalize(pack)
-    _active_pack.set(name)
-    names = tool_names(name)
-    return {"pack": name, "tool_count": len(names)}
 
 
 def tool_names(pack: Optional[str] = None) -> Set[str]:

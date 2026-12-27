@@ -23,7 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Dict
 
 from . import tool
 from .datasource import atomic_write_json, file_lock

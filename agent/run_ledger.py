@@ -3,10 +3,9 @@
 Only committed JSON results replay. An unfinished external request is ambiguous:
 no provider-level exactly-once guarantee is claimed or silently retried.
 """
-from .storage import postgres, begin_write, local_schema, table_names, order_column, json_text
+from .storage import begin_write, local_schema
 from contextlib import contextmanager
 import json
-import sqlite3
 import time
 import uuid
 from .evidence_snapshot import digest
@@ -93,9 +92,6 @@ class RunLedger:
         self.db.execute('INSERT INTO resource_receipts VALUES(?,?,?,?,?)',
                         (self.task_id,receipt,resource,amount,self.token))
 
-    def charge_resource(self, receipt, resource, amount):
-        with self.transaction():self._charge_resource(receipt,resource,amount)
-
     def resource_usage(self):
         # PostgreSQL SUM(bigint) returns numeric/Decimal. These are exact integer
         # counters; normalize without a float conversion before JSON persistence.
@@ -144,10 +140,6 @@ class RunLedger:
             if used+maximum>limit: raise ResourceBudgetExceeded('persistent investigation budget exhausted')
             self.db.execute('INSERT INTO budget_receipts(task_id,receipt_id,component,reserved,status,worker_token) VALUES(?,?,?,?,?,?)',
                             (self.task_id,receipt,component,maximum,'reserved',self.token))
-
-    def settle(self, receipt, actual=None):
-        with self.transaction():
-            self._settle(receipt,actual)
 
     def _settle(self, receipt, actual):
         row=self.db.execute('SELECT reserved,status,actual_used,estimated_used FROM budget_receipts WHERE task_id=? AND receipt_id=?',

@@ -3,7 +3,6 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 import hashlib
-import hmac
 import json
 import math
 import os

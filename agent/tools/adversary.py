@@ -14,7 +14,7 @@
 报警)—— 贴边密度天然波动,单条件必然误报。
 """
 from collections import defaultdict
-from typing import Dict, List, Optional
+from typing import Dict, List
 
 from . import tool
 from .drift import (MIN_PSI_SAMPLES, _bucket_account_features, _bucket_events,

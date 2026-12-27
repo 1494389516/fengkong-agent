@@ -15,7 +15,7 @@
 import json
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, Tuple
 
 from . import tool
 from .datasource import data_dir
