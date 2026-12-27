@@ -301,14 +301,22 @@ def apply_change(action: Dict, approved_by: str) -> Dict:
         "列出阈值策略的全部版本:版本号、生效时间、审批人、变更内容、说明。"
         "回答'这条阈值什么时候改的''当时生效的是哪版策略'类审计问题用。"
         "rule_eval 默认按事件 ts 回放当时版本,二者配合可完整复现历史处置。"
+        "versions 只记变更,查某个阈值的现值传 param,values 返回当前生效值(含未改过的默认值)。"
     ),
-    parameters={"type": "object", "properties": {}},
+    parameters={
+        "type": "object",
+        "properties": {
+            "param": {"type": "string", "enum": list(DEFAULTS), "description": "要查现值的阈值参数"},
+        },
+    },
 )
-def policy_history():
+def policy_history(param: Optional[str] = None):
     versions = _versions()
+    policy = active_policy()
     return {
+        **({"values": {param: policy[param]}} if param else {}),
         "versions": [{k: v.get(k) for k in ("version", "effective_from", "approved_by", "note", "values")}
                      for v in versions],
-        "active_version": active_policy()["_version"],
+        "active_version": policy["_version"],
         "defaults_in_use": not versions,
     }
