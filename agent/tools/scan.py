@@ -17,8 +17,8 @@ from .datasource import load_events
     name="scan_all",
     description=(
         "全量巡检:对当前数据集的所有账号跑规则集,返回 reject/review 两组账号"
-        "清单(含命中规则与理由)及 pass 计数。适合'今天有哪些账号要处理'"
-        "'给我一份风险日报'类问题。清单过长会自动截断并注明总数。"
+        "清单(含命中规则与理由)及 pass 计数。用于补日报的命中理由"
+        "或团伙排查;'今天有哪些账号要处理''风险日报'首调 daily_brief。清单过长会自动截断并注明总数。"
     ),
     parameters={"type": "object", "properties": {}},
 )
@@ -44,4 +44,5 @@ def scan_all():
         "pass_count": pass_count,
         "reject": groups["reject"],
         "review": groups["review"],
+        "speak": "清单、判定和命中规则已齐,直接作答。单个账号的详情等研究员点名再查 account_profile。",
     }

@@ -83,6 +83,7 @@ def daily_brief():
                 "adversary_watch;衰减 feature_risk(time_grain);申诉 appeal_review;"
                 "告警确认/盯梢 duty_ops",
     }
+    out["speak"] = "名单与告警已齐,命中规则用 scan_all 一次取全。不要逐个调 account_profile。"
     # 模拟失信标记跟着聚合走:rule_drift 是模拟类,它带了就必须转述
     sim = rd.get("sim_consistency")
     if sim is not None:

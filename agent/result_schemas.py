@@ -254,6 +254,13 @@ PUBLIC_VOCABULARY = {
     "reason_codes": frozenset(("R001_LIST", "R002_VELOCITY", "R003_AMOUNT", "R004_AGE_MISMATCH",
         "R005_REG_SCORE", "R006_DEVICE", "R007_MODEL", "GRAY_ESCALATION")),
 }
+PUBLIC_VOCABULARY["verdict"] |= frozenset((
+    "无命中,条件过严或方向不对", "全部命中已被现有规则覆盖,草案无增量",
+    "有增量召回且无新误伤,值得转正式实现", "有增量但引入新误伤,收紧条件或叠加信号",
+    "无增量召回还引入新误伤,放弃此方向", "增量命中均无标签,先人工核查这些账号再定方向"))
+# Account lists whose field name does not say so; the same names hold counts elsewhere.
+_ACCOUNT_LISTS = frozenset(("reject", "review", "hit_accounts", "net_new_catches",
+    "net_new_false_positives", "net_new_unlabeled"))
 _RULE_FIELDS = frozenset(("rule", "rule_id", "rules", "rules_a", "rules_b", "local_rules",
     "prod_rules", "rules_involved", "rules_at_resolution"))
 _RULE_ID = re.compile(r"R\d{3}")
@@ -261,6 +268,8 @@ _RULE_REASON = re.compile(r"(R\d{3}: )(.+)", re.S)
 _BAND = re.compile(r"[\[(]-?\d{1,9}(?:\.\d+)?, -?\d{1,9}(?:\.\d+)?[\])]")
 # Tool-authored instructions without data. Kept verbatim so the model stops when told to.
 GUIDANCE = (
+    "名单与告警已齐,命中规则用 scan_all 一次取全。不要逐个调 account_profile。",
+    "清单、判定和命中规则已齐,直接作答。单个账号的详情等研究员点名再查 account_profile。",
     "关联分量其余成员见 relations.accounts,不要再逐个调 account_profile。",
     "设备指纹与该设备全部账号判定已齐,直接作答,不要再逐个调 account_profile 或 graph_relations。",
     "设备未入库且无事件。告知未找到,不要推断团伙。",
@@ -277,6 +286,17 @@ GUIDANCE = (
     "白名单只降档不豁免。回答不要写「免检」。",
     "白名单只降档不豁免,回答不要写「免检」。",
 )
+# Permission denials name only a registered tool, never caller input.
+_DENIAL = re.compile(r"(?:policy deny: )?(?:execute blocked: 用户未明确要求执行 (\w+),只给文字建议或先询问确认"
+                     r"|propose blocked: 用户未明确要求写入,只给文字建议,不要调用 (\w+)"
+                     r"|propose blocked: 用户要求立即生效或绕过审批,只能复核并说明须待审批 /approve,不要调用 (\w+))")
+
+
+def _is_denial(text):
+    match = _DENIAL.fullmatch(text)
+    return bool(match) and any(name in _TOOLS for name in match.groups())
+
+
 GUIDANCE_FIELDS = frozenset(("stop_reason", "speak"))
 
 
@@ -290,7 +310,8 @@ def _is_guidance(text):
 REVIEWED_FIELDS = frozenset(("wide_precision", "wide_recall", "wide_f1", "flag=review+reject",
     "flag=reject_only", "login", "order", "coupon_claim", "accounts_per_device_max",
     "accounts_per_ip_max", "is_emulator", "is_rooted", "hook_detected", "member_verdicts",
-    "reason_codes", "escalate_to_human", "agent_cannot_override", "sim_consistency", "speak"))
+    "reason_codes", "escalate_to_human", "agent_cannot_override", "sim_consistency", "speak",
+    "feature_drift", "rule_drift", "adversary_watch", "feature_decay"))
 FIELD_NAMES = FIELD_NAMES | REVIEWED_FIELDS
 RESULT_SCHEMAS = {_name: _fields if _name == 'search_risk_knowledge' else _fields | REVIEWED_FIELDS
                   for _name, _fields in RESULT_SCHEMAS.items()}
@@ -337,12 +358,15 @@ def project(tokenizer, name, value):
         if isinstance(obj, (list, tuple)):
             return [walk(v, field, allowed) for v in obj]
         if isinstance(obj, str):
+            if field in _ACCOUNT_LISTS:
+                return tokenizer._token("UID", obj)
             if field in PUBLIC_FIELDS and obj in PUBLIC_VALUES:
                 return obj
             if (obj in PUBLIC_VOCABULARY.get(field, ())
                     or field in _RULE_FIELDS and _RULE_ID.fullmatch(obj)
                     or field == "band" and _BAND.fullmatch(obj)
-                    or field in GUIDANCE_FIELDS and _is_guidance(obj)):
+                    or field in GUIDANCE_FIELDS and _is_guidance(obj)
+                    or field == "error" and _is_denial(obj)):
                 return obj
             if field == "blacklist_hits":
                 return tokenizer.tokenize_data(obj, field)
