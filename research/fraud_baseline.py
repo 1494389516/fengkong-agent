@@ -55,7 +55,7 @@ def features(orders):
     table["amount"], table["age"] = orders["purchase_value"], orders["age"]
     table["signup_to_order"] = (orders["purchase_time"] - orders["signup_time"]).dt.total_seconds()
     for name, column in (("order", "purchase_time"), ("signup", "signup_time")):
-        table[name + "_hour"], table[name + "_weekday"] = orders[column].dt.hour, orders[column].dt.dayofweek
+        table[name + "_hour"], table[name + "_weekday"] = orders[column].dt.hour, orders[column].dt.day_of_week
     return table
 
 
