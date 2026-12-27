@@ -106,6 +106,14 @@ class ReplayScaleTests(DecisionPathCase):
                 mock.patch.object(backtest, "load_events", slow):
             self.assertEqual(backtest.backtest()["accounts_evaluated"], 50)
 
+    def test_postgres_history_load_gets_a_usable_statement_timeout(self):
+        db = mock.MagicMock()
+        with mock.patch("agent.storage.postgres", return_value=True):
+            with compute_budget.replay_input(), compute_budget.sql_budget(db):
+                pass
+        timeouts = [c.args[1][0] for c in db.raw.execute.call_args_list if len(c.args) > 1]
+        self.assertGreater(int(timeouts[0]), DEFAULT_CONTRACT["deadline_ms"])
+
     def test_replay_still_refuses_history_above_the_input_limit(self):
         with mock.patch.dict(DEFAULT_CONTRACT, {"max_history_events": 20, "max_account_events": 20}):
             with self.assertRaises(ComputeBudgetExceeded):
