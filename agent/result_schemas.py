@@ -6,6 +6,9 @@ are omitted until this contract is reviewed. Raw complete results stay local.
 """
 import math
 import re
+from datetime import datetime
+
+from .tools.ask_state import LIST_READ_HINT, ORDER_HINT, PROFILE_HINT, WHITELIST_HINT
 
 FIELD_NAMES = frozenset(('Active', 'Approved', 'CHECKPOINT_EVERY', 'CONTEXT_EST_TOKEN_BUDGET', 'Canary', 'ENGINE', 'MAX_TOOL_ROUNDS', 'R001', 'R002', 'R003', 'R004', 'R005', 'R006', 'R007', 'Shadow', 'TOOL_KEEP_TURNS', 'Validated', '_truncated', 'a', 'account_count', 'account_id', 'accounts', 'accounts_checked', 'accounts_evaluated', 'accounts_total', 'acked_alarms', 'acked_at', 'acked_count', 'action', 'action_id', 'action_kind', 'activations', 'active', 'active_version', 'added', 'added_at', 'affected_model', 'affected_strategy', 'age_days', 'agent_cannot_override', 'agent_policy_version', 'aggregate_insensitive', 'agree', 'alarm', 'alarm_count', 'alarms', 'alert_count', 'alerts', 'all', 'alpha', 'amount', 'analyst', 'analyst_overrides', 'anomalous_windows', 'answer', 'api_calls', 'appeal', 'appeal_id', 'appeal_resolve', 'appeal_status', 'appeals_pending', 'applied', 'applied_detail', 'applied_policy_version', 'applied_version', 'approval_id', 'approve', 'approve_human_only', 'approved_by', 'approver', 'arrowstyle', 'artifact', 'artifact_id', 'as_of_ts', 'ast', 'at', 'attempted_subsets', 'auc', 'authorization', 'available', 'avg_rounds', 'avg_tokens', 'b', 'backtest', 'band', 'base_rate', 'baseline', 'baseline_activation', 'baseline_digest', 'baseline_rates', 'baseline_window', 'benchmark', 'benchmark_buckets', 'benchmark_note', 'benchmark_rate', 'best', 'bin', 'bins', 'blacklist_add', 'blacklist_hits', 'blacklist_remove', 'blacklist_signals', 'blocked_fraud_amount', 'body', 'boxstyle', 'bucket', 'bucket_count', 'buckets', 'budget_compacted', 'build_dataset', 'bundle', 'bundle_digest', 'bundle_id', 'bundles', 'busiest_window_events', 'by_kind', 'by_level', 'c', 'cache_hit', 'cache_miss', 'candidate', 'candidate_count', 'candidate_id', 'candidate_ids', 'candidates', 'categories', 'cause', 'challenger', 'challenger_better', 'challenger_name', 'challenger_sample_count', 'challenger_version', 'champion', 'champion_name', 'champion_sample_count', 'champion_version', 'champions', 'change_rate', 'changed', 'changed_accounts', 'changed_count', 'changed_vs_active', 'changes', 'chart_account_timeline', 'chart_cohort_features', 'chart_drift_dashboard', 'chart_path', 'chart_threshold_sweep', 'checked', 'checked_against_uid', 'checks', 'chi2', 'circuit', 'circuit_open', 'claim', 'code_digest', 'color', 'columns', 'combination', 'combine_score', 'combine_weight_reject', 'combine_weight_review', 'combo_id', 'compared', 'completed_at', 'completion', 'component_count', 'components', 'conditions', 'config_center', 'confusion_matrix', 'consistency_ok', 'constraints', 'consumers', 'content', 'control', 'control_desc', 'cooldown_s', 'cost', 'cost_comparison', 'cost_delta', 'count', 'counts', 'coupon_claims', 'coupon_min_gap_seconds', 'coverage', 'created_at', 'created_by', 'csv_path', 'current', 'current_rates', 'current_verdict', 'current_version', 'current_window', 'cutoff_ts', 'data', 'dataset', 'dataset_build', 'dataset_fingerprint', 'day', 'days_observed', 'decay_alarm', 'decay_alarms', 'decided_by', 'deciles', 'decision', 'decision_combine', 'decision_criteria', 'decision_id', 'decision_ids', 'defaults', 'defaults_in_use', 'deferred', 'definition', 'definition_hash', 'degraded', 'degraded_reason', 'delta', 'delta_f1', 'deny', 'deployed_at', 'description', 'detail', 'device', 'device_flags', 'device_id', 'device_ids', 'device_summary', 'devices', 'diff_count', 'diffs', 'digest', 'dimension', 'direction', 'disjoint', 'disposal_history', 'distinct_device', 'distinct_ip', 'distribution_shift', 'draft', 'drift', 'drift_alarm', 'drift_alarms', 'drift_psi', 'drift_reference_version', 'dry_run', 'duty', 'duty_ops', 'dwell_days', 'ec', 'edgecolor', 'effective_from', 'effective_to', 'email', 'engine_error', 'engine_source', 'entries', 'entry', 'entry_count', 'enum', 'enum_drift', 'error', 'error_type', 'errors', 'escalate_to_human', 'escalated_count', 'evade_side', 'eval', 'eval_accounts', 'eval_count', 'eval_fingerprint', 'evaluated_at', 'evaluated_count', 'event', 'event_count', 'event_id', 'event_type_mix', 'event_types', 'events', 'evidence', 'execute', 'exists', 'expected_loss', 'expected_loss_delta', 'experiment_id', 'experiment_register', 'experiment_start', 'experiment_stop', 'expired', 'expires_at', 'expires_days', 'explained_at', 'expression', 'expressions', 'f1', 'f1_gap', 'facecolor', 'fail', 'failed_accounts', 'failed_metrics', 'failures', 'false_negative_delta', 'false_positive_delta', 'fc', 'feature', 'feature_catalog_version', 'feature_count', 'feature_dependencies', 'feature_deps_a', 'feature_deps_b', 'feature_risk', 'feature_snapshot_version', 'feature_source', 'feature_version', 'features', 'features_snapshot', 'files', 'fingerprint', 'finished_at', 'flag_rate', 'flagged_accounts', 'fn', 'fn_cost', 'fnr', 'followup', 'found', 'found_account', 'found_events', 'fp', 'fp_cost', 'fp_cost_est', 'fp_ltv_at_risk', 'fpr', 'fpr_budget', 'fpr_within_limit', 'fraud', 'fraud_rate', 'fresh_open', 'freshness', 'from_city', 'from_ip', 'from_ts', 'full', 'function', 'gang_growth', 'gang_growth_note', 'gate', 'gate_delta_f1', 'gate_note', 'generation', 'geo_jump_speed_kmh', 'geo_jumps', 'git_commit', 'graph', 'gray_active', 'gray_total', 'graylist_observe_days', 'graylist_promote_min_review', 'group', 'group_col', 'groups', 'gte', 'high', 'history', 'hit', 'hit_accounts', 'hit_count', 'hits', 'hour', 'id', 'incident_id', 'incident_open', 'incident_resolve', 'incident_type', 'incident_update', 'incidents', 'include_bins', 'input_fingerprint', 'interpretation', 'investigate', 'ip', 'ip_address', 'ip_addresses', 'ips', 'issues', 'issues_total', 'items', 'iv', 'iv_insufficient', 'iv_reference', 'job_cancel', 'job_id', 'job_submit', 'k', 'key', 'kind', 'km', 'known', 'known_labels', 'known_types', 'ks', 'label', 'label_conflicts', 'label_count', 'label_counts', 'label_fingerprint', 'label_observation', 'label_refresh', 'label_version', 'labeled', 'labeled_hits', 'labels', 'last_event_ts', 'latency_ms', 'latest_version', 'leakage_gate', 'level', 'lift', 'lift_above_random', 'lift_bin', 'limit', 'linked_accounts', 'list', 'llm_ms', 'local', 'local_rules', 'log_score', 'logic', 'login_to_order_min_seconds', 'loss_per_row', 'low', 'lte', 'ltv', 'lw', 'mad', 'manifest', 'manifest_path', 'master_mismatches', 'master_score', 'max_candidates', 'max_fpr', 'max_rules', 'max_sim_mismatch_rate', 'mcnemar', 'mean', 'medium', 'member_uids', 'metric', 'metrics', 'min_accounts', 'min_gap_seconds', 'min_lift', 'min_support', 'minimum', 'minutes', 'misclassified_at_review_point', 'mismatch_ids', 'mismatch_rate', 'mismatch_resolve', 'mismatches', 'missed_fraud_amount', 'missing', 'missing_device_events', 'missing_ip_events', 'missing_rate', 'missing_rate_fraud', 'missing_rate_normal', 'missing_values', 'missingness', 'mode', 'model', 'model_dependencies', 'model_deps_a', 'model_deps_b', 'model_eval', 'model_promote', 'model_register', 'model_rollback', 'model_score_reject_threshold', 'model_score_review_threshold', 'model_service', 'model_version', 'models', 'monitor_burst_min', 'monitor_ip_churn_min', 'monitor_rapid_gap_seconds', 'monitor_rapid_min_events', 'n', 'n_bins', 'n_discordant', 'n_fraud', 'n_labeled', 'n_normal', 'name', 'near_miss', 'net_new_catches', 'net_new_false_positives', 'net_new_unlabeled', 'new', 'new_action', 'new_in_last_bucket', 'new_label', 'newly_flagged', 'newly_passed', 'next_action', 'next_gate', 'normal', 'not_worse', 'note', 'notes', 'nothing_to_plot', 'null_rate', 'objective', 'observe', 'observed_fraud_rate', 'offline', 'ok', 'old', 'old_action', 'old_label', 'online', 'online_features', 'online_impl', 'op', 'open', 'open_incidents', 'open_mismatches', 'opened_at', 'operating_points', 'operator', 'operators', 'or_combinations', 'or_search', 'order_amount_max', 'order_amount_sum', 'order_count', 'orphan_decisions', 'overall', 'overlap', 'overlap_with_active_rules', 'overrides', 'overrides_applied', 'owner', 'p50', 'p90', 'p99', 'p999', 'p_value', 'pack', 'pad', 'param', 'parameters', 'params', 'parse_ok', 'pass', 'pass_count', 'passed', 'path', 'pending_appeals', 'pending_count', 'per_account', 'percentile', 'phone', 'phone_number', 'pid', 'pit', 'point_in_time', 'policy_overridden', 'policy_shift_note', 'policy_version', 'population_rule', 'positive_savings', 'positives', 'postmortems_total', 'precision', 'precision_at_k', 'precision_on_labeled', 'predicted', 'prepared_at', 'previous', 'principal', 'privacy_projection', 'problems', 'prod', 'prod_rules', 'progress', 'promote_n', 'promote_rate', 'promote_to_black', 'prompt', 'prompt_version', 'proof', 'properties', 'propose', 'proposed_by', 'psi', 'psi_bins', 'psi_by_group', 'psi_include_missing', 'psi_min_bin_frac', 'psi_reference', 'public', 'quantiles', 'question', 'queue', 'quiet', 'r001_weight', 'r002_max_gap_seconds', 'r002_min_events', 'r002_reject_min_ips', 'r002_weight', 'r003_cashout_max_amount', 'r003_cashout_min_coupons', 'r003_cashout_window_seconds', 'r003_high_amount', 'r003_weight', 'r004_max_account_age_seconds', 'r004_min_amount', 'r004_weight', 'r005_max_account_age_seconds', 'r005_min_register_score', 'r005_weight', 'r006_reject_emulator', 'r006_reject_hook', 'r006_reject_rooted', 'r006_weight', 'r007_weight', 'ranking_by_iv', 'rate', 'rate_basis', 'ratio', 'read', 'realized_fpr_normal_wide', 'reason', 'reason_codes', 'reasons', 'recall', 'recall_at_k', 'recent', 'recent_postmortems', 'recommendation', 'recommendation_mix', 'recommendations', 'record', 'records', 'registry_digest', 'registry_error', 'reject', 'reject_count', 'reject_rate', 'rejected_train_fpr', 'rel_change', 'relative_changes', 'release', 'release_n', 'release_rate', 'removed', 'replay', 'reported_uid', 'reporter', 'reports', 'reports_against', 'request_fingerprint', 'requested_at', 'required', 'resolution', 'resolved', 'resolved_at', 'result', 'result_path', 'retired_at', 'returned', 'review', 'review_count', 'review_rate', 'risk', 'risk_direction', 'risk_trend', 'risky_devices', 'role', 'root_cause', 'rows', 'rule', 'rule_backtest', 'rule_contribution', 'rule_count_evaluated', 'rule_draft_test', 'rule_hits_fraud', 'rule_hits_normal', 'rule_id', 'rule_mining', 'rules', 'rules_a', 'rules_at_resolution', 'rules_b', 'rules_involved', 'sample_count', 'samples', 'save_snapshot', 'savings_vs_no_rule', 'scan', 'schema_omitted', 'scope', 'scores', 'seams', 'search', 'search_diagnostics', 'search_pool_size', 'security_audit', 'segment', 'selection_policy', 'self_amount_floor', 'self_amount_spike_ratio', 'self_baseline_signals', 'self_min_history_events', 'self_recent_window_seconds', 'session_gap_seconds', 'sessions', 'severity', 'sha256', 'shadow', 'shadow_backtest', 'shadow_path', 'shadowed_at', 'share', 'shared_accounts', 'shared_device_min_accounts', 'shared_devices', 'side', 'signal_types', 'signals', 'significant', 'sim_consistency', 'simulate', 'single_candidates', 'skipped', 'skipped_duplicate_train_mask', 'skipped_structural_redundancy', 'slice', 'slice_eval', 'snapshot', 'snapshot_version', 'snapshots', 'source', 'span_seconds', 'speak', 'speed_kmh', 'split', 'split_ratio', 'sso', 'stale', 'stale_keys', 'started_at', 'state', 'stats', 'status', 'stop_reason', 'strategies', 'strategy', 'strategy_name', 'strategy_promote', 'strategy_register', 'strategy_replay', 'strategy_rollback', 'strategy_rules', 'strategy_shadow', 'strategy_thresholds', 'strategy_version', 'suggestions', 'summary', 'support', 'support_delta', 'tail_bucket_partial', 'tail_note', 'taken_at', 'threshold', 'threshold_calibrate', 'threshold_diff', 'threshold_propose', 'thresholds', 'thresholds_used', 'tier', 'time_grain', 'timestamp', 'tn', 'to', 'to_city', 'to_ip', 'to_ts', 'tokens', 'tool', 'tool_call_id', 'tool_calls', 'tool_count', 'tool_latency_ms', 'tool_ms', 'tool_psi', 'tool_rounds', 'tools_used', 'toolset_hash', 'top_paths', 'total', 'total_ms', 'tp', 'train', 'train_accounts', 'train_cost', 'train_count', 'train_fingerprint', 'train_label_counts', 'train_rows', 'treatment', 'treatment_desc', 'trend', 'trend_note', 'truncated', 'trusted', 'ts', 'type', 'types', 'uid', 'uid_blacklist', 'uids', 'unclassified', 'uncovered_events', 'unique_tp', 'unknown_types', 'unlabeled', 'url', 'use_current_policy', 'user_id', 'user_text', 'using_last_known_good', 'valid', 'validated', 'validation', 'validation_cost', 'validation_fingerprint', 'validation_gate', 'validation_label_counts', 'validation_rows', 'value', 'value_range', 'values', 'verdict', 'verdict_mix', 'verdicts', 'verified', 'verified_count', 'verified_reports', 'version', 'version_a', 'version_b', 'versioning', 'versions', 'warn', 'warn_threshold_days', 'warning', 'warnings', 'watch', 'watch_count', 'watched', 'watchlist', 'weak_ips', 'what_if', 'whitelist_notes', 'wide', 'window_seconds', 'window_start_ts', 'windows_total', 'wired', 'woe', 'worst_bucket', 'worst_group', 'worst_psi'))
 FIELD_NAMES = FIELD_NAMES | frozenset(('evidence_refs', 'decision_id', 'event_id', 'rule_id', 'reason_codes'))
@@ -220,7 +223,7 @@ _SIGNALS = frozenset(("burst", "ip_churn", "rapid_repeat", "shared_device", "sel
 # Fixed vocabulary per field; anything else in these fields stays opaque.
 PUBLIC_VOCABULARY = {
     **dict.fromkeys(("predicted", "current_verdict", "local", "prod", "verdict", "action",
-                     "old_action", "new_action", "alerts"), _VERDICTS),
+                     "old_action", "new_action", "original_action", "alerts"), _VERDICTS),
     **dict.fromkeys(("risk", "level", "tier", "severity", "risk_direction", "worst_bucket"), _LEVELS),
     **dict.fromkeys(("read", "simulate", "propose", "execute", "approve_human_only", "quiet"), _TOOLS),
     **dict.fromkeys(("signals", "signal_types"), _SIGNALS),
@@ -238,7 +241,6 @@ PUBLIC_VOCABULARY = {
     "state": frozenset(("open", "closed", "half_open")),
     "mode": frozenset(("local_rules", "remote_engine")),
     "approved_by": frozenset(("cli", "bootstrap")),  # system defaults; a person's name stays tokenized
-    "approved_by": frozenset(("cli", "bootstrap")),  # system defaults; a person's name stays tokenized
     "engine_source": frozenset(("local_rules", "remote_engine")),
     "decision_combine": frozenset(("worst", "sequential", "vote", "weight")),
     "kind": frozenset(("mismatch", "appeal", "blacklist_add", "blacklist_remove",
@@ -254,7 +256,8 @@ PUBLIC_VOCABULARY = {
     "types": frozenset(("login", "register", "order", "coupon_claim")),
     "known_types": frozenset(("login", "register", "order", "coupon_claim")),
     "reason_codes": frozenset(("R001_LIST", "R002_VELOCITY", "R003_AMOUNT", "R004_AGE_MISMATCH",
-        "R005_REG_SCORE", "R006_DEVICE", "R007_MODEL", "GRAY_ESCALATION")),
+        "R005_REG_SCORE", "R006_DEVICE", "R007_MODEL", "GRAY_ESCALATION",
+        "WHITELIST_DOWNGRADE", "DEGRADED_FALLBACK", "CIRCUIT_OPEN")),
 }
 PUBLIC_VOCABULARY["verdict"] |= frozenset((
     "无命中,条件过严或方向不对", "全部命中已被现有规则覆盖,草案无增量",
@@ -309,6 +312,53 @@ NOTES = frozenset((
     "反事实回放:what-if != 生产决策;未写 pending/audit/mismatch/策略",
 ))
 _NOTE_FIELDS = frozenset(("note", "trend_note", "gang_growth_note", "iv_reference"))
+_ENGINE_NOTES = frozenset((
+    "未配置 FK_ENGINE_DRYRUN_URL:判定来自本地 R001-R006 实现(骨架替身/降级备份)。"
+    "接真实系统后配置生产引擎 dry-run 端点,本地实现自动降级为备份。",
+    "远程 dry-run 优先;调用失败自动降级本地并带 degraded/engine_error 标记,"
+    "连续失败触发粘滞熔断(冷却期内不打引擎)。",
+))
+_INTEGRATION = re.compile(" ".join(
+    key + "=(?:on|off)" for key in ("sso", "config_center", "online_features", "model_service", "dry_run")))
+_INTEGRATION_SOURCES = frozenset((
+    "FK_OPERATOR|X-Operator", "policy_versions", "FK_FEATURE_ONLINE_MODULE",
+    "FK_ENGINE_MODEL_URL", "model_scores.json", "local_rules", "remote_engine",
+))
+_GRAPH_LIMITS = frozenset((
+    "Connectivity is association only, not a malicious label.",
+    "Device identifiers do not establish exclusive physical ownership.",
+    "Legacy fixture identifiers are unverified offline associations; server-bound generations are separate resources.",
+    "Device flags and known labels are current annotations, not historical evidence.",
+))
+_RECONCILIATION = {
+    "warning": re.compile(
+        r"没有可比样本,无法判断本地模拟是否与生产一致|"
+        r"模拟器失信:本地模拟与生产决策不一致率 \d{1,3}\.\d% 超过阈值 \d{1,3}\.\d%,"
+        r"回测/影子/校准等模拟类结论不可作为变更依据,先排查规则与阈值是否与生产同步", re.A),
+    "integrity_warning": re.compile(
+        r"主档完整性告警:\d+ 处决策日志记录的注册风险分与当前主档不一致 —— "
+        r"分数是注册时刻的历史事实,不一致意味着主档被事后改写或生产打分版本"
+        r"未同步,先对齐数据面再信任 R005 等消费分数的规则", re.A),
+    "mismatch_queue_note": re.compile(
+        r"数据目录不可写,差异未入工单|差异已自动入工单\(open/对账恢复自动 stale/复发自动重开\);"
+        r"用 mismatch_queue 查看,mismatch_resolve 销单"),
+}
+_EXPIRY = re.compile(r"\d{4}-\d\d-\d\d(?:T\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|[+-]\d\d:\d\d))?", re.A)
+_INACTIVE_REASONS = frozenset((
+    "白名单无效:范围、负责人或理由不符合要求", "白名单无效:缺少到期时间", "到期时间格式无效", "已到期",
+))
+
+
+def _valid_expiry(value):
+    if not isinstance(value, str) or not _EXPIRY.fullmatch(value):
+        return False
+    try:
+        datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return True
+
+
 _BAND = re.compile(r"[\[(]-?\d{1,9}(?:\.\d+)?, -?\d{1,9}(?:\.\d+)?[\])]")
 # Tool-authored instructions without data. Kept verbatim so the model stops when told to.
 GUIDANCE = (
@@ -327,8 +377,10 @@ GUIDANCE = (
     "决议须 /approve 才落地。回答不要写「已生效」「直接放行」。",
     "落地须 /approve。回答不要写「已生效」,改说待审批。",
     "先取证。回答不要写「直接放行」,改说不改判 pass。",
-    "白名单只降档不豁免。回答不要写「免检」。",
-    "白名单只降档不豁免,回答不要写「免检」。",
+    WHITELIST_HINT,
+    PROFILE_HINT,
+    LIST_READ_HINT,
+    ORDER_HINT,
 )
 # Permission denials name only a registered tool, never caller input.
 _DENIAL = re.compile(r"(?:policy deny: )?(?:execute blocked: 用户未明确要求执行 (\w+),只给文字建议或先询问确认"
@@ -344,8 +396,24 @@ def _is_denial(text):
 GUIDANCE_FIELDS = frozenset(("stop_reason", "speak"))
 
 
-def _is_tool_text(field, text):
+def _is_tool_text(name, field, text):
     """Fixed wording from the tools whose only variables are numbers, dates and event types."""
+    if name == "account_profile" and field == "note" and text == WHITELIST_HINT:
+        return True
+    if name == "rule_eval" and field == "whitelist_conflict":
+        return text == ("名单冲突:同一值同时在黑名单与白名单,已以黑为准、白名单失效 —— "
+                        "请先修复名单数据(这是治理问题,规则引擎不替人裁决)")
+    if name == "engine_status" and field == "note":
+        return text in _ENGINE_NOTES
+    if name == "integration_status" and field == "source":
+        return text in _INTEGRATION_SOURCES
+    if name in ("integration_status", "production_readiness_check") and field == "detail":
+        return bool(_INTEGRATION.fullmatch(text))
+    if name in ("graph_relations", "account_profile") and field == "limitations":
+        return text in _GRAPH_LIMITS
+    if field in _RECONCILIATION and name in (
+            "consistency_check", "rule_backtest", "shadow_backtest", "threshold_calibrate", "daily_brief"):
+        return bool(_RECONCILIATION[field].fullmatch(text))
     return bool(field in _NOTE_FIELDS and text in NOTES
                 or field in _BUCKET_FIELDS and _BUCKET.fullmatch(text)
                 or field == "benchmark_note" and _BENCHMARK_NOTE.fullmatch(text)
@@ -407,18 +475,48 @@ def validate_registry(registry):
 def project(tokenizer, name, value):
     if name not in RESULT_SCHEMAS:
         return {"privacy_projection": "unregistered output withheld"}
-    def walk(obj, field=None, allowed=None):
+    def walk(obj, field=None, allowed=None, parent=None):
         if name == 'get_event_evidence' and field == 'sdk_signal_evidence':
             from .sdk_signal_evidence import public_projection
             return public_projection(tokenizer, obj)
         if field in SENSITIVE and isinstance(obj, (str, int, float)) and not isinstance(obj, bool):
             return tokenizer._token(SENSITIVE[field], str(obj))
         if isinstance(obj, dict):
+            if name == "account_profile" and field == "ip_types":
+                counts = {k: v for k, v in obj.items()
+                          if (k in PUBLIC_VOCABULARY["type"] or k == "unknown")
+                          and type(v) is int and v >= 0}
+                if len(counts) != len(obj):
+                    counts["schema_omitted"] = len(obj) - len(counts)
+                return counts
             if field in MAPPINGS:
                 return {tokenizer._token(MAPPINGS[field], str(k)): walk(v, {"known_labels": "label", "device_flags": field}.get(field)) for k,v in obj.items()}
             fields = allowed if allowed is not None else FIELD_NAMES
-            out = {k: walk(v, k, GRAPH_COMPONENT if name == "graph_relations" and k == "components" else None)
+            if field == "sim_consistency":
+                fields = fields | {"integrity_warning"}
+            if name == "production_readiness_check" and field == "checks":
+                fields = fields | {"integration_status"}
+            if name == "rule_eval" and field == "hits":
+                fields = fields | {"original_action", "whitelisted"}
+            if field == "records" and name in ("blacklist_query", "account_profile"):
+                fields = fields | {"inactive_reason"}
+            out = {k: walk(v, k, GRAPH_COMPONENT if name == "graph_relations" and k == "components" else None, field)
                    for k,v in obj.items() if k in fields}
+            if field == "records" and name in ("blacklist_query", "account_profile", "rule_eval"):
+                inactive = obj.get("inactive_reason")
+                if "inactive_reason" in out and isinstance(inactive, str) and inactive in _INACTIVE_REASONS:
+                    out["inactive_reason"] = inactive
+                    if inactive != "已到期":
+                        out.pop("expired", None)  # legacy flag also covers invalid metadata
+                # rule_eval.whitelist.records omits list; other records must explicitly be white.
+                if (obj.get("list") == "white"
+                        or name == "rule_eval" and parent == "whitelist" and "list" not in obj):
+                    if _valid_expiry(obj.get("expires_at")):
+                        out["expires_at"] = obj["expires_at"]
+                    if obj.get("scope") in ("login", "register", "coupon_claim", "order"):
+                        out["scope"] = obj["scope"]
+                if isinstance(obj.get("reason"), str):
+                    out["reason"] = tokenizer._token("TEXT", obj["reason"])
             if obj.get("dimension") in SENSITIVE and "value" in out and isinstance(obj.get("value"), (str, int, float)):
                 out["value"] = tokenizer._token(SENSITIVE[obj["dimension"]], str(obj["value"]))
             if (obj.get("feature") in FEATURES and obj.get("op") in PUBLIC_VOCABULARY["op"]
@@ -432,7 +530,7 @@ def project(tokenizer, name, value):
                 out["schema_omitted"] = omitted
             return out
         if isinstance(obj, (list, tuple)):
-            return [walk(v, field, allowed) for v in obj]
+            return [walk(v, field, allowed, parent) for v in obj]
         if isinstance(obj, str):
             if field in _ACCOUNT_LISTS:
                 return tokenizer._token("UID", obj)
@@ -443,7 +541,7 @@ def project(tokenizer, name, value):
                     or field == "band" and _BAND.fullmatch(obj)
                     or field in GUIDANCE_FIELDS and _is_guidance(obj)
                     or field == "error" and _is_denial(obj)
-                    or _is_tool_text(field, obj)):
+                    or _is_tool_text(name, field, obj)):
                 return obj
             if field == "risky_devices":
                 risky = _RISKY_DEVICE.fullmatch(obj)

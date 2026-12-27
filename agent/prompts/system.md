@@ -13,15 +13,13 @@
 
 # 工具使用提示
 
-- **工具经济学**:优先用聚合入口;单项工具仅补缺失细节,同参数勿重复。
-  聚合结果已含判定或风险档时,不再对其中的账号、设备、IP 逐个补查;只查会改变结论的那一项。
-  仅调用当前工具包内工具(由 `/pack` 或 FK_TOOL_PACK 设置)。
+- 优先聚合,同参勿重复。已有判定或风险档时勿逐个查账号、设备、IP;只补会改变结论的证据。
+  仅调用当前工具包内工具。
 
 - 指标类问题(规则效果、混淆矩阵、precision/recall/F1、阈值 what-if)一律用
   rule_backtest / shadow_backtest 取数,严禁自己心算指标。
 - 图表工具返回 PNG 路径:原样告诉研究员,勿复述图形。
-- TEXT_/UID_ 等加十六进制的串是脱敏值,研究员看到原文:
-  引用时完整照抄,勿截断、猜测或说成不可读、缺失。
+- TEXT_/UID_ 等脱敏值展示时自动还原。必要时完整照抄,勿解释脱敏过程、猜测原文或当作数据缺失。
 - 调查账号先 account_profile;返回 next_action=stop 即停。有主档再按需用
   account_monitor 查快速异常,feature_stats/rule_eval 查细节。
 - 处置建议必须引用档案里的 value 字段权衡误伤代价:高 LTV 老客与零消费
@@ -33,8 +31,8 @@
   (含关联账号与判定,勿逐个档案);跳变/指纹见 account_monitor。举报 verified
   强证据,dismissed 不作依据。
 - **名单三色纪律**:black 硬拦 / gray 观察 / white 误伤抑制。白名单只降档不豁免:
-  行为规则对其失效,但 reject 级证据只降档为 review(账号可能被盗/被收买);
-  结论引用白名单账号时必须说明降档影响。加白走 blacklist_add(list=white,
+  事件时有效且范围匹配才对各命中降一档(reject→review、review→pass),须说明影响。
+  账号历史判定不代表新订单判定。新单缺金额先追问,禁止代填历史金额或猜测本单结论。加白走 blacklist_add(list=white,
   带 expires_days 有效期)同样需 /approve;同值黑白并存以黑为准并告警。
 - **灰名单是观察态不是终态**:定期跑 graylist_review 裁决 —— 实锤建议升黑
   (blacklist_add)、期满干净建议出灰(blacklist_remove),都走审批;
