@@ -98,7 +98,7 @@ class ReleaseDraftTests(unittest.TestCase):
         return release_draft.approve(self.approver, action_id)["request"]
 
     def blacklist(self, value="1.2.3.4"):
-        return self.propose(actions.blacklist_add, "ip", value, "fraud ring", list="black")
+        return self.propose(actions.blacklist_add, "ip", value, "fraud\u2028ring", list="black")
 
     def test_blacklist_proposal_reaches_the_signed_bundle_only_after_every_gate(self):
         self.activate_base()
@@ -107,7 +107,7 @@ class ReleaseDraftTests(unittest.TestCase):
         with data_context(self.approver):
             self.assertEqual(actions.list_pending(), [])
         self.assertEqual(json.loads((self.data / "blacklist.json").read_text()), [])
-        audit = json.loads((self.data / "audit.jsonl").read_text().splitlines()[-1])
+        audit = json.loads((self.data / "audit.jsonl").read_text().strip().split("\n")[-1])
         self.assertEqual((audit["decided_by"], audit["applied_detail"]),
                          ("approver", {"release_request": request, "activated": False}))
 
@@ -187,7 +187,7 @@ class ReleaseDraftTests(unittest.TestCase):
         request = self.approve(action_id)
         shutil.rmtree(self.data / "release_requests")
         self.assertEqual(self.approve(action_id), request)
-        self.assertEqual(len((self.data / "audit.jsonl").read_text().splitlines()), 1)
+        self.assertEqual(len((self.data / "audit.jsonl").read_text().strip().split("\n")), 1)
 
     def test_blacklist_removal_drops_only_the_named_record(self):
         rows = [{"dimension": "ip", "value": v, "list": "black", "reason": "x"} for v in ("1.1.1.1", "2.2.2.2")]
@@ -207,7 +207,7 @@ class ReleaseDraftTests(unittest.TestCase):
             self.controller.draft("drafter", changed)
         foreign = {k: v for k, v in request.items() if k != "request_digest"}
         foreign["scope"] = "tenant:other/app:a"
-        foreign["request_digest"] = digest(foreign)
+        foreign["request_digest"] = release_draft.digest(foreign)
         with self.assertRaises(PermissionError):
             self.controller.draft("drafter", foreign)
         with self.assertRaises(PermissionError):

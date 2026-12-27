@@ -38,8 +38,9 @@ def approve(context, action_id):
     with data_context(context):
         actions.decide(action_id, True, operator=context.principal, on_release=release)
         # Export only what the committed audit holds, so a failed approval leaves no request
-        # and rerunning the command recovers a missing file.
-        rows = [json.loads(line) for line in audit_log_path().read_text(encoding='utf-8').splitlines()
+        # and rerunning the command recovers a missing file. Not splitlines(): JSON strings may
+        # hold U+2028, which it treats as a line break.
+        rows = [json.loads(line) for line in audit_log_path().read_text(encoding='utf-8').split('\n')
                 if line.strip()] if audit_log_path().exists() else []
         request = next((row['applied_detail']['release_request'] for row in reversed(rows)
                         if row.get('decision') == 'approve' and row['action'].get('action_id') == action_id
