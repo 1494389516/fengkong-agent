@@ -200,6 +200,66 @@ class ModelOutputRecoveryTests(unittest.TestCase):
         request, _ = self.summarize(["首条证据"] + ["a" * 490] * 9)
         self.assertIn("首条证据", request["messages"][1]["content"])
 
+    def test_second_summary_keeps_the_whole_previous_summary(self):
+        previous = "【历史摘要】\n" + "要" * 900 + "关键账号"
+        turn = [{"role": "user", "content": "查" * 500}, {"role": "assistant", "content": "论" * 490 + "最新结论"}]
+        for turns, limits in ((1, {}), (20, {}), (20, {"context_token_budget": 3000}),
+                              (1, {"context_token_budget": 400})):
+            with self.subTest(turns=turns, limits=limits):
+                agent = self.ask(text("好"))[3]
+                agent.messages[1:] = [{"role": "assistant", "content": previous}] + turn * turns + [
+                    {"role": "user", "content": "继续"}]
+                agent.context_token_budget = limits.get("context_token_budget", agent.context_token_budget)
+                create = mock.Mock(return_value=SimpleNamespace(
+                    choices=[SimpleNamespace(message=text("摘要"))],
+                    usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5, total_tokens=15)))
+                agent.client.chat.completions.create = create
+                self.assertTrue(agent._checkpoint_now())
+                request = create.call_args.kwargs["messages"]
+                convo = request[1]["content"]
+                self.assertLessEqual(len(convo), core.SUMMARY_INPUT_CHARS)
+                self.assertLessEqual(agent._estimate_tokens(request), agent.context_token_budget)
+                if agent.context_token_budget > 400:  # 连旧摘要都放不下时只保证不超限
+                    self.assertIn(previous, convo)
+                    self.assertTrue(convo.endswith("最新结论"))
+
+    def test_second_summary_fills_the_input_cap_with_partial_dialogue(self):
+        agent = self.ask(text("好"))[3]
+        agent.messages[1:] = [{"role": "assistant", "content": "【历史摘要】\n" + "要" * 900}] + [
+            {"role": "assistant", "content": "论" * 500} for _ in range(40)] + [{"role": "user", "content": "继续"}]
+        create = mock.Mock(return_value=SimpleNamespace(
+            choices=[SimpleNamespace(message=text("摘要"))],
+            usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5, total_tokens=15)))
+        agent.client.chat.completions.create = create
+        self.assertTrue(agent._checkpoint_now())
+        self.assertEqual(len(create.call_args.kwargs["messages"][1]["content"]), core.SUMMARY_INPUT_CHARS)
+
+    def test_second_summary_drops_old_dialogue_to_leave_room_for_the_answer(self):
+        agent = self.ask(text("好"))[3]
+        previous = "【历史摘要】\n" + "要" * 900 + "关键账号"
+        agent.messages[1:] = [{"role": "assistant", "content": previous}] + [
+            {"role": "assistant", "content": "结论%02d " % i + "论" * 490} for i in range(20)] + [
+            {"role": "user", "content": "继续"}]
+        cut, wanted = len(agent.messages) - 1, agent.max_response_tokens
+        sent = []
+
+        def create(**request):
+            sent.append(request["messages"][1]["content"])
+            used = agent._case_request_limit(request["messages"], [], 1)[0]
+            return SimpleNamespace(choices=[SimpleNamespace(message=text("结" * 1400))], usage=SimpleNamespace(
+                prompt_tokens=used, completion_tokens=1024, total_tokens=used + 1024))
+
+        agent.client.chat.completions.create = create
+        tools = core.tools.schemas(pack=agent._effective_pack())
+        following = agent._case_request_limit([agent.messages[0], agent.messages[cut]], tools, wanted)[0]
+        agent.case_token_budget = agent._case_tokens + following + wanted + 3 * 1024 + 4000
+        self.assertTrue(agent._checkpoint_now())
+        self.assertIn(previous, sent[0])
+        self.assertIn("结论19", sent[0])
+        self.assertNotIn("结论00", sent[0])
+        after = agent.messages + [{"role": "user", "content": core._LAST_CALL_HINT}]
+        self.assertEqual(agent._case_request_limit(after, tools, wanted)[1], wanted)
+
     def summary_input(self, answers=("结论",) * 4, **limits):
         """四轮各查一次工具,前两轮的结果先被裁掉,再压缩历史;返回摘要输入。"""
         agent = self.ask(text("好"))[3]
