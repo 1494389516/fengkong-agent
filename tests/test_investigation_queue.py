@@ -175,10 +175,10 @@ class InvestigationQueueTests(unittest.TestCase):
         client.with_options.return_value = client
         client.chat.completions.create.side_effect = OSError("503")
         self.add("case")
-        with mock.patch("agent.llm.load_config", return_value={"model": "m"}), \
+        with mock.patch("agent.llm.load_config", return_value={}), \
                 mock.patch("agent.llm.make_client", return_value=client):
             result = investigation_worker.step(self.worker)
-        self.assertEqual(result["event"], "model_unavailable")
+        self.assertEqual(result, {"event": "model_unavailable", "error": "OSError"})
         self.assertEqual(self.task("case")[0], "queued")
 
     def test_evidence_arriving_during_the_model_check_stops_the_old_task(self):

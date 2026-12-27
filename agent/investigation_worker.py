@@ -16,7 +16,7 @@ def check_model():
     from .llm import load_config, make_client
     cfg = load_config()
     make_client(cfg).with_options(timeout=30, max_retries=0).chat.completions.create(
-        model=cfg['model'], messages=[{'role': 'user', 'content': 'ping'}], max_tokens=1)
+        model=cfg.get("model", "deepseek-v4-flash"), messages=[{'role': 'user', 'content': 'ping'}], max_tokens=1)
 
 
 def step(context):
