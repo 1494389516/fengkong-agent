@@ -12,6 +12,7 @@
 """
 import copy
 import re
+import time
 from contextvars import ContextVar
 from typing import Any, Dict, Iterable, Optional
 
@@ -19,6 +20,7 @@ _IN_ASK: ContextVar[bool] = ContextVar("fk_in_ask", default=False)
 _MEMBERS: ContextVar[frozenset] = ContextVar("fk_graph_members", default=frozenset())
 _HINT_DONE: ContextVar[bool] = ContextVar("fk_speak_done", default=False)
 _LIST_READS: ContextVar[frozenset] = ContextVar("fk_list_reads", default=frozenset())
+_REPLAYS: ContextVar[tuple] = ContextVar("fk_replays", default=())
 _LIST_SEEN: ContextVar[frozenset] = ContextVar("fk_list_seen", default=frozenset())
 _INACTIVE_WHITE: ContextVar[frozenset] = ContextVar("fk_inactive_white", default=frozenset())
 LIST_READ_HINT = "本轮已查该对象的名单状态,沿用前次结果,不要重复查询。"
@@ -35,6 +37,7 @@ def begin_ask() -> None:
     _IN_ASK.set(True)
     _LIST_READS.set(frozenset())
     _LIST_SEEN.set(frozenset())
+    _REPLAYS.set(())
     _INACTIVE_WHITE.set(frozenset())
     _MEMBERS.set(frozenset())
     _HINT_DONE.set(False)
@@ -44,6 +47,7 @@ def end_ask() -> None:
     _IN_ASK.set(False)
     _LIST_READS.set(frozenset())
     _LIST_SEEN.set(frozenset())
+    _REPLAYS.set(())
     _INACTIVE_WHITE.set(frozenset())
     _MEMBERS.set(frozenset())
     _HINT_DONE.set(False)
@@ -86,6 +90,8 @@ _PAST_CUE = re.compile(_PAST)
 _AMOUNT = re.compile(
     r"""(?:金额|amount|下单|一笔|[￥¥])["'\s为是:=：]*\d[\d,.]*|(?<![A-Za-z_\d.-])\d[\d,.]*\s*(?:元|块|万|的订单|的单|的大单)""", re.I)
 _BELONGS_TO_PAST = re.compile(r"\s*(?:元|块|万)?钱?(?:的)?(?:是|为|属于)[^,，。;；!！?？\n]*" + _PAST)
+# 必须紧贴指代或金额:“昨天下的今天才付款的这笔”仍是旧订单。
+_TODAY = re.compile(r"(?:今[天日早晚]|现在|当前)(?:又|刚|新)*(?:下|来)?了?的?\s*$")
 _BELONGS_TO_NEW = re.compile(r"\s*(?:元|块|万)?钱?\s*的\s*(?:%s)" % _NEW_CUE.pattern)
 
 
@@ -98,9 +104,9 @@ def missing_order_amount(text: str) -> bool:
     def in_past(pos):
         start = max([0] + [m.end() for m in re.finditer(r"[,，。;；!！?？\n]", text[:pos])]
                     + [m.end() for m in amounts if m.end() <= pos])
-        return bool(_PAST_CUE.search(text, start, pos))
+        return bool(_PAST_CUE.search(text, start, pos)) and not _TODAY.search(text[start:pos])
 
-    # “昨天这笔订单”里的“这笔”指旧订单。
+    # “昨天这笔订单”里的“这笔”指旧订单;“昨天那单没问题今天这单”里的“这单”指新订单。
     cues = sorted([(m.start(), not (m[0].startswith("这") and in_past(m.start())))
                    for m in _NEW_CUE.finditer(text)]
                   + [(m.start(), False) for m in _PAST_CUE.finditer(text)])
@@ -178,26 +184,29 @@ ORDER_ANSWER = "新订单缺少实际金额，不能按历史订单判定。请�
 
 
 _VERDICT = re.compile(r"pass|review|reject|放行|通过|拒绝|拦|人工|复核|审核", re.I)
-_EVENT_RESULT = re.compile(r"(?:%s)(?!记录|异常|历史|日志|行为)" % "|".join(NON_ORDER_TYPES.values()))
 
 
-def _without_order_verdicts(answer: str) -> str:
-    """只保留明确属于登录等事件的判定;引用登录证据的处置建议仍算订单处置。"""
-    kept = []
-    for sentence in re.split(r"(?<=[。！？!?;；\n])", answer):
-        event_result = False
-        for clause in re.split(r"(?<=[,，])|(?=但|不过)", sentence):
-            about_order = re.search(r"[本这新大]单|订单", clause)
-            names_event = (not about_order and _EVENT_RESULT.search(clause)
-                           and not re.search(r"因|由于|结合|参考|根据|基于|考虑", clause))
-            if about_order:
-                event_result = False
-            elif names_event:
-                event_result = True
-            replayed = event_result and re.match(r"\W*(?:判定|结果|结论)", clause)
-            if names_event or replayed or not _VERDICT.search(clause):
-                kept.append(clause)
-    return "".join(kept).strip().rstrip("，,")
+def _without_verdicts(answer: str) -> str:
+    """混问时删掉所有处置分句:模型措辞分不清说的是订单还是登录,登录判定由工具结果补回。"""
+    clauses = re.split(r"(?<=[,，。！？!?;；\n])|(?=但|不过)", answer)
+    return "".join(c for c in clauses if not _VERDICT.search(c)).strip().rstrip("，,")
+
+
+def _replay_lines(question: str) -> list:
+    """用户同时问到的登录等事件,判定只取本轮 rule_eval 的返回。"""
+    lines = []
+    for kind, label in NON_ORDER_TYPES.items():
+        if label not in question:
+            continue
+        found = [r for r in dict.fromkeys(_REPLAYS.get()) if r[0] == kind]
+        for _, ts, action, rules, local in found:
+            when = "（%s UTC）" % time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(ts)) if ts and 0 < ts < 1e11 else ""
+            lines.append("%s事件试跑%s：判定 %s，%s。%s" % (
+                label, when, action, "命中 " + "、".join(rules) if rules else "未命中规则",
+                "这是本地规则结果，不是生产引擎判定。" if local else ""))
+        if not found:
+            lines.append("本轮没有%s事件的试跑结果，不能给出它的判定。" % label)
+    return lines
 
 
 def checked_answer(question: str, answer: str) -> str:
@@ -208,13 +217,15 @@ def checked_answer(question: str, answer: str) -> str:
     if not missing and not whitelist:
         return answer
     unsafe = whitelist and _promises_exemption(plain)
-    if missing and _asks_other_event(question) and not unsafe:
-        return ORDER_ANSWER + "\n" + _without_order_verdicts(answer)
+    replays = _replay_lines(question) if missing else []
+    if replays and not unsafe:
+        return "\n".join([ORDER_ANSWER] + replays + [_without_verdicts(answer)]).strip()
     if not missing and not unsafe:
         return answer
     parts = []
     if missing:
         parts.append(ORDER_ANSWER)
+        parts.extend(replays)
     if whitelist:
         if len(_INACTIVE_WHITE.get()) == 1 and len(_LIST_SEEN.get()) == 1:
             parts.append("本轮查询的账号有白名单记录，但当前无效，不能据此降档。")
@@ -239,6 +250,12 @@ def note_tool_result(name: str, result: Any, arguments=None) -> None:
         if not summary.get("records"):
             _LIST_READS.set(_LIST_READS.get() | {key})
         _remember_list(key, summary)
+    if arguments and name == "rule_eval" and result.get("action") in ("pass", "review", "reject"):
+        event = arguments["event"]
+        if event.get("type") in NON_ORDER_TYPES:
+            rules = sorted({h["rule_id"] for h in result.get("hits") or [] if isinstance(h, dict) and h.get("rule_id")})
+            _REPLAYS.set(_REPLAYS.get() + ((event["type"], event.get("ts"), result["action"], tuple(rules),
+                                            result.get("source") != "remote_engine"),))
     uids = []
     if name == "graph_relations":
         for c in result.get("components") or []:

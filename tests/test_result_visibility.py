@@ -400,6 +400,8 @@ class ResultVisibilityTests(unittest.TestCase):
                      "u_1001 刚下了一笔大单，历史最高金额 129 元，怎么判",
                      "刚下了一笔大单，129 元是昨天那单的，怎么判",
                      "129 元是上一笔，这单怎么判",
+                     "昨天下的今天才付款的这笔订单 129 元，刚下了一笔大单，怎么判",
+                     "昨天那单今天退了 129 元，刚下了一笔大单，怎么判",
                      "昨天下的 129 元的这笔订单没问题，刚下了一笔大单，怎么判",
                      "昨天这笔订单 129 元，刚下了一笔大单，怎么判", "u_1001的订单不少，这单怎么判"):
             self.assertTrue(missing_order_amount(text), text)
@@ -407,7 +409,9 @@ class ResultVisibilityTests(unittest.TestCase):
                      "刚下了一笔大单，金额 5000，昨天那单 129 元", "金额 5000 元的这笔订单怎么判",
                      "昨天那单 129 元，现在 5000元的这笔订单怎么判",
                      "刚下了一笔大单,5000元,怎么判", "这单￥5000，怎么判", "昨天那单怎么判",
-                     "昨天那单 129 元而这单 5000 元，怎么判"):
+                     "昨天那单 129 元而这单 5000 元，怎么判",
+                     "昨天那单没问题今天这单 5000 元怎么判", "和昨天那单相比今天刚下的这单金额 5000 怎么判",
+                     "昨天那单没问题今天 5000 元的这笔订单怎么判"):
             self.assertFalse(missing_order_amount(text), text)
 
     def test_missing_amount_keeps_replay_of_other_events(self):
@@ -432,23 +436,25 @@ class ResultVisibilityTests(unittest.TestCase):
                         "rule_eval", {"event": {"uid": "u_1001", "type": kind}}))
         self.assertNotIn("enum", tools._REGISTRY["rule_eval"]["parameters"]
                          ["properties"]["event"]["properties"]["type"])
-        out = ask_state.checked_answer(question, "登录事件判定 pass。本单应当拦截。建议 reject。设备正常。")
-        self.assertIn("登录事件判定 pass", out)
-        self.assertIn("设备正常", out)
-        self.assertIn("请提供本单金额", out)
-        self.assertNotIn("应当拦截", out)
-        self.assertNotIn("reject", out)
-        for reply in ("订单缺金额，但登录记录异常，建议拦截。", "因登录事件异常，应当拦截。",
-                      "本单参考登录记录，判定 reject。", "本单缺金额，结合登录记录应拒绝。"):
+        for reply in ("登录事件判定 pass。本单应当拦截。建议 reject。设备正常。", "登录事件因设备异常被拒绝。设备正常。",
+                      "登录事件命中 R002，最终判定为 reject。设备正常。", "本单缺金额，结合登录记录应拒绝。设备正常。",
+                      "登录事件判定 pass，但本单需人工复核。设备正常。"):
             out = ask_state.checked_answer(question, reply)
-            for word in ("拦截", "reject", "拒绝"):
+            self.assertIn("登录事件试跑：判定 pass，未命中规则", out)
+            self.assertIn("本地规则", out)
+            self.assertIn("设备正常", out)
+            self.assertIn("请提供本单金额", out)
+            for word in ("拦截", "reject", "拒绝", "人工"):
                 self.assertNotIn(word, out)
-        for reply in ("登录事件判定 pass，本单需人工复核。", "登录事件判定 pass，但订单缺金额，暂不能放行。",
-                      "登录事件命中 R002，判定 pass；本单转人工。"):
-            out = ask_state.checked_answer(question, reply)
-            self.assertIn("判定 pass", out)
-            for word in ("人工", "放行"):
-                self.assertNotIn(word, out)
+        self.assertIn("判定 pass", ask_state.checked_answer("白名单用户" + question, "直接放行"))
+        ask_state.note_tool_result("rule_eval", {
+            "action": "review", "source": "remote_engine", "hits": [{"rule_id": "R002", "reason": "张三"}]},
+            {"event": {"uid": "u_1001", "type": "login", "ts": 86400}})
+        out = ask_state.checked_answer(question, "设备正常。")
+        self.assertIn("登录事件试跑（1970-01-02 00:00:00 UTC）：判定 review，命中 R002。\n", out)
+        self.assertNotIn("张三", out)
+        ask_state.end_ask()
+        self.assertIn("没有登录事件的试跑结果", ask_state.checked_answer(question, "登录事件判定 pass。"))
 
     def test_unsafe_whitelist_answers_fall_back_to_evidence_not_a_new_verdict(self):
         from agent.tools import ask_state
