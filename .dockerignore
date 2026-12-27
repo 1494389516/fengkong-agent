@@ -25,3 +25,4 @@ data/shadow_artifacts/
 *.sqlite3-wal
 *.sqlite3-shm
 docs/
+native/target/

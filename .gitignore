@@ -45,3 +45,5 @@ content_guard/.venv/
 # Deployment secrets and mutable service state
 deploy/secrets/
 deploy/state/
+
+native/target/

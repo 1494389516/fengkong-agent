@@ -517,6 +517,9 @@ def main() -> None:
         max_conc = int(os.environ.get("FK_SERVE_MAX_CONCURRENCY", MAX_CONCURRENCY))
     except ValueError:
         max_conc = MAX_CONCURRENCY
+    from agent.storage import postgres, write_queue
+    if not write_queue.enabled() and not postgres():
+        print("未安装 Rust 并发扩展(native/),并发写入不排队,高并发时延迟会明显升高")
     srv = BoundedThreadingHTTPServer((args.host, args.port), Handler, max_concurrency=max_conc)
     print("决策服务就绪 http://%s:%d  (POST /decide /decisions /reports /attestation/*, GET /health /brief /cases /evidence/{id})" % (args.host, args.port))
     srv.serve_forever()
