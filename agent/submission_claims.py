@@ -25,6 +25,10 @@ _SOMEONE_ELSE = re.compile(
     r"(?:你|您|研究员|同事|用户|客户|商户|对方|申诉人|举报人|(?:u|UID)_\w+)(?:此前|之前|刚才|刚|也|都|均)?$")
 _OTHER_OBJECT = re.compile(
     r"^(?:(?!决议|提案|申请).){0,12}?(?:申诉|举报|投诉|材料|任务|作业|工单|订单|实验)(?!.{0,10}(?:决议|处理|提案|申请))")
+# 动词前面的主语是任务、申诉等,且动词后面没有另说提案,如"回测任务已提交"。
+_OTHER_SUBJECT = re.compile(
+    r"(?:申诉|举报|投诉|材料|任务|作业|工单|订单|实验)(?:(?:当前|目前)?状态)?(?:当前|目前|现|也|都|均)?$")
+_STATUS_LABEL = re.compile(r"^(?:-|#)*(?:当前|目前|提交)?(?:状态)?$")  # "状态:"本身不是主语
 _FAILED = re.compile(r"提交(?:动作)?(?:失败|未成功|没有成功|被拒)|(?:未能|没能|没有)(?:成功)?提交")
 
 _SUBMITTED = ("pending_confirmation", "already_pending")
@@ -34,15 +38,40 @@ def claims_submission(answer: str) -> bool:
     """回答是否声称提案已经提交。"""
     plain = re.sub(r"[*` \t]", "", answer or "")
     plain = re.sub(r"([A-Za-z_]\w*)\([^()\n]*\)", r"\1", plain)  # 工具调用的参数里有逗号,会把一句话切断
-    for sentence in _SENTENCE.findall(plain):
-        if not _ABOUT_PROPOSAL.search(sentence) or _FAILED.search(sentence):
-            continue
-        for clause in _CLAUSE.split(sentence):
-            for hit in _CLAIM.finditer(clause):
-                before, after = clause[:hit.start()], clause[hit.end():]
-                if not (_NOT_ASSERTED.search(before) or _SOMEONE_ELSE.search(before)
-                        or _OTHER_OBJECT.search(after) or re.search(r"[?？吗]$", after)):
+    above = ""  # 上一行:标题和"状态:已提交"可能分行写
+    for line in filter(None, plain.splitlines()):
+        for sentence in _SENTENCE.findall(line):
+            if _ABOUT_PROPOSAL.search(sentence) or _ABOUT_PROPOSAL.search(above):
+                if _claims_in(sentence, above):
                     return True
+        above = line
+    return False
+
+
+def _claims_in(sentence: str, above: str) -> bool:
+    clauses = _CLAUSE.split(sentence)
+    subject = above
+    for index, clause in enumerate(clauses):
+        for hit in _CLAIM.finditer(clause):
+            before, after = clause[:hit.start()], clause[hit.end():]
+            named = subject if _STATUS_LABEL.match(before) else before
+            if not (_NOT_ASSERTED.search(before) or _SOMEONE_ELSE.search(before)
+                    or _OTHER_OBJECT.search(after) or re.search(r"[?？吗]$", after)
+                    or (_OTHER_SUBJECT.search(named) and not _ABOUT_PROPOSAL.search(after))
+                    or _retracted(clauses[index + 1:])):
+                return True
+        if not _STATUS_LABEL.match(clause):
+            subject = clause
+    return False
+
+
+def _retracted(following: List[str]) -> bool:
+    """"已提交 A,但提交失败"是在说 A;"已提交 A,B 提交失败"不影响 A。"""
+    for clause in following:
+        if _FAILED.search(clause):
+            return not _ABOUT_PROPOSAL.search(clause)
+        if _CLAIM.search(clause):
+            return False
     return False
 
 
