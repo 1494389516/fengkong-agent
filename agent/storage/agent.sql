@@ -34,6 +34,8 @@ CREATE TABLE IF NOT EXISTS investigation_seen(decision_id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS investigation_tasks(insertion_order BIGSERIAL UNIQUE, task_id TEXT PRIMARY KEY,case_id TEXT,
           snapshot TEXT, status TEXT, result TEXT, lease_until DOUBLE PRECISION DEFAULT 0, lease_token TEXT);
 
+CREATE INDEX IF NOT EXISTS investigation_tasks_status ON investigation_tasks(status);
+
 CREATE TABLE IF NOT EXISTS projection_cursor(id BIGINT PRIMARY KEY CHECK(id=1), position BIGINT NOT NULL);
 
 CREATE TABLE IF NOT EXISTS reservation_contracts(

@@ -158,6 +158,35 @@ services:
       - ./config/agent-auth.json:/config/agent-auth.json:ro
       - ./config/publisher.pub:/config/publisher.pub:ro
       - ./state/bundles:/release:ro
+  investigation-worker:
+    <<: *common
+    profiles: [investigate]
+    restart: unless-stopped
+    command: [python, -m, agent.investigation_worker, --watch]
+    environment:
+      FK_STORAGE_BACKEND: postgres
+      FK_DATABASE_URL_FILE: /run/secrets/database-url
+      FK_ENV: production
+      FK_AUTH_CONFIG: /config/investigator-auth.json
+      FK_AGENT_STATE_ROOT: /agent-state
+      FK_AGENT_AUDIT_ROOT: /agent-audit
+      FK_INVESTIGATOR_TOKEN: ${FK_INVESTIGATOR_TOKEN:-}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      FK_RUNTIME_BUNDLE_DIR: /release
+      FK_RUNTIME_PUBLIC_KEY: /config/publisher.pub
+      FK_RUNTIME_CACHE_DIR: /app/out/runtime-cache
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./secrets/agent-database-url:/run/secrets/database-url:ro
+      - ./state/tenant:/tenant:ro
+      - ./state/agent-out:/app/out
+      - ./state/agent-state:/agent-state
+      - ./state/agent-audit:/agent-audit
+      - ./config/investigator-auth.json:/config/investigator-auth.json:ro
+      - ./config/publisher.pub:/config/publisher.pub:ro
+      - ./state/bundles:/release:ro
   case-review:
     <<: *common
     profiles: [investigate]
