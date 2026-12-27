@@ -223,10 +223,14 @@ class ReleaseDraftTests(unittest.TestCase):
                 actions.decide(action_id, True)
             unsupported = actions.mutate_pending(lambda items: items.append(
                 {"action_id": 99, "kind": "model_promote", "name": "m", "version": "1"}) or 99)
+            older = actions.mutate_pending(lambda items: items.append(
+                {"action_id": 99, "kind": "threshold_change", "values": {"monitor_burst_min": 10}}) or 99)
         with self.assertRaisesRegex(ValueError, "unsupported release kind"):
             self.approve(unsupported)
+        with self.assertRaisesRegex(ValueError, "resubmit"):
+            self.approve(older)
         with data_context(self.approver):
-            self.assertEqual({a["action_id"] for a in actions.list_pending()}, {action_id, unsupported})
+            self.assertEqual({a["action_id"] for a in actions.list_pending()}, {action_id, unsupported, older})
 
 
 if __name__ == "__main__":

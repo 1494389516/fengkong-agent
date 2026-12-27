@@ -26,6 +26,8 @@ def approve(context, action_id):
         kind = action.get('kind', 'blacklist_add')
         if kind not in KINDS:
             raise ValueError('unsupported release kind: %s; propose a complete bundle instead' % kind)
+        if kind == 'threshold_change' and 'baseline_policy' not in action:
+            raise ValueError('proposal predates release drafting; deny it and resubmit')
         request = {'version': 1, 'scope': 'tenant:%s/app:%s' % (context.tenant, context.app),
                    'action': copy.deepcopy(action), 'approved_by': approver,
                    'approved_at': datetime.now(timezone.utc).isoformat()}
