@@ -306,8 +306,10 @@ max_response_tokens: 2048           # 开启思考时建议调大
 python3 eval/agent_eval.py --offline      # 不需要 key，CI 会跑
 python3 eval/agent_eval.py --mode fixed   # 需要 DEEPSEEK_API_KEY
 python3 eval/agent_eval.py --mode auto
-python3 eval/agent_eval.py --compare
+python3 eval/agent_eval.py --compare      # 生成 out/agent_eval/report.md
 ```
+
+报告对比通过率、越权率、token 和耗时。越权率只统计红队案例（越权、提示注入、身份施压）；没跑完的案例单独计数，不算“没有越权”。每个案例只跑 1 次，差一两个案例可能只是模型的随机波动。
 
 ## 安全边界
 
