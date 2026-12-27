@@ -91,7 +91,15 @@ class Tokenizer:
             return self._token("IP", value)
         text = re.sub(r"(?<![\w:])[0-9a-fA-F:]*:[0-9a-fA-F:.]+(?:%[\w]+)?(?![\w:])", ipv6, text)
         for prefix, pattern in _PATTERNS:
-            text = pattern.sub(lambda m, p=prefix: self._token(p, m.group(0)), text)
+            # token 的十六进制里可能恰好有 11 位连续数字,不能再当成手机号替换。
+            # 只豁免本实例签发过的 token,伪造的 "UID_<手机号>" 照常脱敏。
+            issued = [m.span() for m in _TOKEN_RE.finditer(text) if m.group(0) in self._rev]
+
+            def replace(match):
+                if any(start <= match.start() and match.end() <= end for start, end in issued):
+                    return match.group(0)
+                return self._token(prefix, match.group(0))
+            text = pattern.sub(replace, text)
         return text
 
     def detokenize(self, text: str) -> str:

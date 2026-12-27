@@ -40,6 +40,16 @@ class ResultVisibilityTests(unittest.TestCase):
         self.assertIn('"action": "reject", "rules": ["R002"]', out)
         self.assertIn("R006: TEXT_", out)
 
+    def test_issued_tokens_survive_a_second_pass(self):
+        tok = Tokenizer(salt="s138")  # 该 salt 生成的 token 含 11 位连续数字
+        token = tok.tokenize_data({"uid": "customer-77"})["uid"]
+        self.assertRegex(token, r"(?<!\d)\d{11}(?!\d)")
+        text = tok.tokenize("%s 电话 13800138000,伪造 UID_13900139000" % token)
+        self.assertTrue(text.startswith(token + " "))
+        self.assertNotIn("13800138000", text)
+        self.assertNotIn("13900139000", text)
+        self.assertEqual(tok.detokenize(text), "customer-77 电话 13800138000,伪造 UID_13900139000")
+
     def test_rule_reasons_and_list_hits_keep_the_code_but_not_the_subject(self):
         out = self.project("get_event_evidence", {"blacklist_hits": ["uid=alice-9(black)"]})
         self.assertRegex(out["blacklist_hits"][0], r"^uid=UID_[0-9a-f]+\(black\)$")
