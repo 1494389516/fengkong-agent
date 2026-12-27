@@ -38,7 +38,7 @@ flowchart TB
         ODB[("在线库<br/>事件 · 证据 · 判定")]
     end
 
-    subgraph OFFLINE["Agent 调查分析 · 只能查询和提案"]
+    subgraph OFFLINE["Agent 调查分析 · 无判定权"]
         direction TB
         CASE["案件投影 case_worker<br/>为 review、reject 和降级判定建案"]
         WORKER["调查任务<br/>investigation_worker"]
