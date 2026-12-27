@@ -16,7 +16,7 @@ _CLAIM = re.compile(
     r"|(?:申请|提案|决议)提交(?:成功|完毕)")
 # 最终回答里说"我现在提交":回答之后不会再有工具调用,没有记录就是没提交。
 _PROMISE = re.compile(r"(?:^-?|(?<![要让])我)(?:现在|现(?=[按将把为提])|正在|马上|这就)(?:[A-Za-z0-9_]+(?![A-Za-z0-9_])|(?![A-Za-z0-9_不未没无可能需要]|建议).){0,12}?提交(?!的|人|后|前)")
-_ASKS_BACK = re.compile(r"^(?:还是|(?:这样)?(?:可以|好|行|对|是|同意|没问题)[吗么不]).*[?？吗]$")
+_ASKS_BACK = re.compile(r"^(?:还是|(?:[你您]|这样)?(?:看|觉得)?(?:可以|好|行|对|是|同意|确认|没问题)[吗么不]).*[?？吗]$")
 _CONDITION = re.compile(r"如果|假如|若|只要|一旦|等(?!级)|待你|(?<!申)请|的话|你(?:点名|确认|同意|回)|[后时]$")
 _ABOUT_PROPOSAL = re.compile(
     r"申请|提案|决议|审批|approve|pending|blacklist_|threshold_propose|appeal_resolve|_promote|_rollback"
