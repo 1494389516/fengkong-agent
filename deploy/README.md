@@ -70,7 +70,9 @@ This audits the approval, removes the proposal from the queue and writes
 file from the audit log. Pass that JSON to the
 controller as `{"operation":"draft","token":"...","request":{...}}`. The controller copies the
 active bundle, applies only the approved change and records it as a `Proposal`. Every
-transition above still applies, and the drafter cannot approve it.
+transition above still applies, and the drafter cannot approve it. The bundle's
+`source_proposal.approved_by` is copied from the request, not authenticated by the controller:
+reviewers should match its `request_digest` against the workspace audit log.
 
 Only threshold changes, list additions and list removals are supported; model and
 strategy promotions still need a complete `propose`. Drafting fails when there is no

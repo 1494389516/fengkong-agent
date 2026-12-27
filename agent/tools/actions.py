@@ -313,6 +313,7 @@ def threshold_propose(values: Dict, reason: str):
             "values": values,
             "current": {k: current[k] for k in values},
             "baseline_digest": baseline,
+            "baseline_policy": {k: current[k] for k in policy.DEFAULTS},
             "reason": reason,
             "requested_at": _now_iso(),
         }

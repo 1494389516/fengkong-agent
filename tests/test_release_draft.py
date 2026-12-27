@@ -166,6 +166,12 @@ class ReleaseDraftTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "differ from the evaluated baseline"):
             self.controller.draft("drafter", request)
 
+    def test_another_changed_threshold_also_invalidates_the_backtest(self):
+        request = self.approve(self.propose(actions.threshold_propose, {"monitor_burst_min": 10}, "too noisy"))
+        self.activate_base(policy={"monitor_ip_churn_min": 4})
+        with self.assertRaisesRegex(ValueError, "monitor_ip_churn_min"):
+            self.controller.draft("drafter", request)
+
     def test_threshold_hidden_by_the_active_strategy_is_refused(self):
         request = self.approve(self.propose(actions.threshold_propose, {"monitor_burst_min": 10}, "too noisy"))
         self.activate_base(strategy={"strategy_thresholds": {"monitor_burst_min": 6}})

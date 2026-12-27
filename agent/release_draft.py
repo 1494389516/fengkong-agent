@@ -74,7 +74,9 @@ def apply_request(bundle, request, scope):
         unknown = set(action['values']) - set(policy.DEFAULTS)
         if unknown:
             raise ValueError('unknown thresholds: %s' % sorted(unknown))
-        stale = [k for k in action['values'] if action['current'].get(k) != effective[k]]
+        # Any changed threshold invalidates the shadow backtest, not just the proposed ones.
+        evaluated = action.get('baseline_policy') or {}
+        stale = [k for k in policy.DEFAULTS if evaluated.get(k) != effective[k]]
         if stale:
             raise ValueError('online thresholds differ from the evaluated baseline: %s' % sorted(stale))
         shadowed = set(action['values']) & set(bundle['strategy'].get('strategy_thresholds') or {})
