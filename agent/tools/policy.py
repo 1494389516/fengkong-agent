@@ -312,7 +312,13 @@ def apply_change(action: Dict, approved_by: str) -> Dict:
 )
 def policy_history(param: Optional[str] = None):
     versions = _versions()
-    policy = active_policy()
+    if param:
+        # 和 threshold_propose 限速用同一份现值:部署了签名包就读包里的
+        from agent.runtime_bundle import request_bundle
+        with request_bundle():
+            policy = active_policy()
+    else:
+        policy = active_policy()
     return {
         **({"values": {param: policy[param]}} if param else {}),
         "versions": [{k: v.get(k) for k in ("version", "effective_from", "approved_by", "note", "values")}
