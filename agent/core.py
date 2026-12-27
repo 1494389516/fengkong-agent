@@ -537,8 +537,13 @@ class Agent:
                     raise PermissionError("investigation token budget exhausted before LLM request")
                 extra['max_tokens'] = min(max_output, remaining - prompt_bound)
             ledger = getattr(self, '_run_ledger', None)
-            node = 'generator:%d' % round_index
-            request = dict(model=self.model, messages=messages, tools=request_tools, **extra)
+            step_prefix = getattr(self, '_step_prefix', '')
+            node = step_prefix + 'generator:%d' % round_index
+            request = dict(model=self.model, messages=messages, **extra)
+            if request_tools:  # OpenAI-compatible servers reject an empty tools array.
+                request['tools'] = request_tools
+                if getattr(self, '_answer_on_last_round', False) and round_index + 1 == rounds:
+                    request['tool_choice'] = 'none'
             if ledger:
                 ledger.reserve(node, 'generator', prompt_bound + extra['max_tokens'], task['snapshot']['budget']['max_tokens'])
             saved = ledger.begin(node, 'llm', request) if ledger else None
@@ -642,7 +647,7 @@ class Agent:
                 if on_tool:
                     on_tool(name, args)
                 _tool_t0 = time.monotonic()
-                tool_node = 'tool:%d:%d' % (round_index, tool_index)
+                tool_node = step_prefix + 'tool:%d:%d' % (round_index, tool_index)
                 cached = ledger.begin(tool_node, 'read_tool', {'name':name,'arguments':args}) if ledger else None
                 from . import governance
                 if cached is not None:
