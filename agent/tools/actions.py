@@ -18,6 +18,7 @@ import os
 import getpass
 import hashlib
 from datetime import datetime, timezone
+from functools import wraps
 from typing import Dict, List, Optional
 
 from . import tool
@@ -81,6 +82,16 @@ def mutate_pending(fn):
         return result
 
 
+def _online_view(fn):
+    """提案要对照线上状态:配置了签名包就读包里的名单和阈值,没有则读本地文件。"""
+    @wraps(fn)
+    def wrapped(*args, **kwargs):
+        from agent.runtime_bundle import request_bundle
+        with request_bundle():
+            return fn(*args, **kwargs)
+    return wrapped
+
+
 def _proposal_digest(action):
     body = {k: v for k, v in action.items() if k != "proposal_digest"}
     return hashlib.sha256(json.dumps(body, sort_keys=True, ensure_ascii=False,
@@ -141,6 +152,7 @@ def _limit_violations(values: Dict, current: Dict) -> List[str]:
         "required": ["dimension", "value", "list", "reason"],
     },
 )
+@_online_view
 def blacklist_add(dimension: str, value: str, reason: str, expires_days: int = 0, **kw):
     target_list = kw.get("list")
     if dimension not in VALID_DIMENSIONS or target_list not in VALID_LISTS:
@@ -208,6 +220,7 @@ def blacklist_add(dimension: str, value: str, reason: str, expires_days: int = 0
         "required": ["dimension", "value", "list", "reason"],
     },
 )
+@_online_view
 def blacklist_remove(dimension: str, value: str, reason: str, **kw):
     target_list = kw.get("list")
     if dimension not in VALID_DIMENSIONS or target_list not in VALID_LISTS:
@@ -260,6 +273,7 @@ def blacklist_remove(dimension: str, value: str, reason: str, **kw):
         "required": ["values", "reason"],
     },
 )
+@_online_view
 def threshold_propose(values: Dict, reason: str):
     if not values:
         return {"error": "values 不能为空"}

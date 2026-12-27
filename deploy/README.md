@@ -56,7 +56,9 @@ Bundle content includes legacy release identifiers `rules`, `features`, `sdk_con
 ### Draft a release from an Agent proposal
 
 A person approves a queued proposal in the investigation workspace, using a credential
-with `proposals.approve` and without `agent.run`, whose `data_dir` is that workspace:
+with `proposals.approve` and without `agent.run`, whose `data_dir` is that workspace.
+Set `FK_RUNTIME_BUNDLE_DIR` and `FK_RUNTIME_PUBLIC_KEY` for the Agent there: proposals are
+then checked against the online lists and thresholds, not the workspace's own files.
 
 ```sh
 FK_APPROVER_TOKEN=... python -m agent.release_draft --list

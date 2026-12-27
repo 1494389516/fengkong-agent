@@ -126,16 +126,34 @@ class ReleaseDraftTests(unittest.TestCase):
             self.controller.transition("drafter", draft["id"], "Approved", proof)
         self.advance(checked, "Approved", "Canary", "Active")
 
-        key = Ed25519PrivateKey.generate()
-        (self.root / "key.pem").write_bytes(key.private_bytes(
-            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
-        (self.root / "key.pub").write_bytes(key.public_key().public_bytes(
-            serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo))
-        publish(self.root / "journal.json", self.root / "bundles", self.root / "key.pem")
+        self.publish()
         bundle = SignedBundleReader(self.root / "bundles", self.root / "key.pub").read()["bundle"]
         self.assertEqual([r["value"] for r in bundle["list"]["records"]], ["1.2.3.4"])
         self.assertEqual(bundle["versions"], {"policy": "p1", "list": "l1+" + request["request_digest"][:12]})
         self.assertEqual(bundle["source_proposal"]["approved_by"], "approver")
+
+    def publish(self):
+        if not (self.root / "key.pem").exists():
+            key = Ed25519PrivateKey.generate()
+            (self.root / "key.pem").write_bytes(key.private_bytes(
+                serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+            (self.root / "key.pub").write_bytes(key.public_key().public_bytes(
+                serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo))
+        publish(self.root / "journal.json", self.root / "bundles", self.root / "key.pem")
+
+    def test_proposals_see_what_earlier_releases_changed(self):
+        rows = [{"dimension": "ip", "value": "1.1.1.1", "list": "black", "reason": "x"}]
+        self.activate_base(list={"records": rows}, policy={"monitor_burst_min": 10})
+        self.publish()
+        with mock.patch.dict(os.environ, {"FK_RUNTIME_BUNDLE_DIR": str(self.root / "bundles"),
+                                          "FK_RUNTIME_PUBLIC_KEY": str(self.root / "key.pub"),
+                                          "FK_RUNTIME_CACHE_DIR": str(self.root)}):
+            with data_context(self.approver):
+                self.assertEqual(actions.blacklist_add("ip", "1.1.1.1", "x", list="black")["status"], "already_listed")
+            removal = self.approve(self.propose(actions.blacklist_remove, "ip", "1.1.1.1", "appeal", list="black"))
+            tuning = self.approve(self.propose(actions.threshold_propose, {"monitor_burst_min": 12}, "noisy"))
+        self.assertEqual(self.controller.draft("drafter", removal)["bundle"]["list"]["records"], [])
+        self.assertEqual(self.controller.draft("drafter", tuning)["bundle"]["policy"], {"monitor_burst_min": 12})
 
     def test_threshold_proposal_is_refused_when_online_values_moved(self):
         # Monitor thresholds need no shadow backtest, which keeps this about release drafting.
