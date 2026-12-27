@@ -183,11 +183,11 @@ def _promises_exemption(plain: str) -> bool:
 ORDER_ANSWER = "新订单缺少实际金额，不能按历史订单判定。请提供本单金额、事件时间、设备和 IP。"
 
 
-_VERDICT = re.compile(r"pass|review|reject|放行|通过|拒绝|拦|人工|复核|审核", re.I)
+_VERDICT = re.compile(r"pass|review|reject|放行|通过|拒绝|拦|人工|复核|审核|命中|触发|R\d{3}", re.I)
 
 
 def _without_verdicts(answer: str) -> str:
-    """混问时删掉所有处置分句:模型措辞分不清说的是订单还是登录,登录判定由工具结果补回。"""
+    """混问时删掉所有处置和规则命中分句:模型措辞分不清说的是订单还是登录,登录判定由工具结果补回。"""
     clauses = re.split(r"(?<=[,，。！？!?;；\n])|(?=但|不过)", answer)
     return "".join(c for c in clauses if not _VERDICT.search(c)).strip().rstrip("，,")
 

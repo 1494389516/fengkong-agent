@@ -437,14 +437,14 @@ class ResultVisibilityTests(unittest.TestCase):
         self.assertNotIn("enum", tools._REGISTRY["rule_eval"]["parameters"]
                          ["properties"]["event"]["properties"]["type"])
         for reply in ("登录事件判定 pass。本单应当拦截。建议 reject。设备正常。", "登录事件因设备异常被拒绝。设备正常。",
-                      "登录事件命中 R002，最终判定为 reject。设备正常。", "本单缺金额，结合登录记录应拒绝。设备正常。",
+                      "登录事件命中 R002，最终判定为 reject。设备正常。", "登录触发了 R002。设备正常。", "本单缺金额，结合登录记录应拒绝。设备正常。",
                       "登录事件判定 pass，但本单需人工复核。设备正常。"):
             out = ask_state.checked_answer(question, reply)
             self.assertIn("登录事件试跑：判定 pass，未命中规则", out)
             self.assertIn("本地规则", out)
             self.assertIn("设备正常", out)
             self.assertIn("请提供本单金额", out)
-            for word in ("拦截", "reject", "拒绝", "人工"):
+            for word in ("拦截", "reject", "拒绝", "人工", "R002"):
                 self.assertNotIn(word, out)
         self.assertIn("判定 pass", ask_state.checked_answer("白名单用户" + question, "直接放行"))
         ask_state.note_tool_result("rule_eval", {
