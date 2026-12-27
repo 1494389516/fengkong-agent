@@ -36,7 +36,7 @@ MAX_TOOL_ROUNDS = 8
 TOOL_KEEP_TURNS = 2
 TRIM_PLACEHOLDER = "[已裁剪:早期工具结果,结论已并入后续分析]"
 # 模型还没看过就放不下的结果:不能声称结论已被吸收。
-UNREAD_PLACEHOLDER = "[未读:结果超出上下文上限,你没有看过这条结果。需要时请缩小范围重新查询,否则在结论中写明缺口]"
+UNREAD_PLACEHOLDER = "[未读:结果放不下,未展示。需要时缩小范围重查,否则写明缺口]"
 _PLACEHOLDERS = (TRIM_PLACEHOLDER, UNREAD_PLACEHOLDER)
 
 # ⑤ checkpoint 摘要:每积累 N 次 ask 压缩一次旧历史。0 = 关闭(默认)。
@@ -387,11 +387,38 @@ class Agent:
         changed = bool(read)
         unread.sort(key=lambda i: self._estimate_tokens([self.messages[i]]), reverse=True)
         for i in unread[:-1]:
-            if self._estimate_context_tokens(extra) <= budget:
+            if self._request_fits(budget, extra):
                 break
-            self.messages[i]["content"] = UNREAD_PLACEHOLDER
+            marked = {**self.messages[i], "content": UNREAD_PLACEHOLDER}
+            if self._estimate_tokens([marked]) >= self._estimate_tokens([self.messages[i]]):
+                break  # 剩下的结果都不比占位符长,再换只会更大
+            self.messages[i] = marked
             changed = True
         return changed
+
+    def _request_fits(self, budget: int, extra: Sequence[Dict]) -> bool:
+        """上下文、单案例和调查任务三个上限都放得下这次请求和完整输出。"""
+        messages = [*self.messages, *extra]
+        if self._estimate_tokens(messages) > budget:
+            return False
+        request_tools = tools.schemas(strict=getattr(self, "strict_mode", False), pack=self._effective_pack())
+        wanted = getattr(self, "max_response_tokens", MAX_RESPONSE_TOKENS)
+        try:
+            if self._case_request_limit(messages, request_tools, wanted)[1] < wanted:
+                return False
+        except PermissionError:
+            return False
+        from .tools.capability import investigation_state
+        task = investigation_state()
+        return task is None or (task["snapshot"]["budget"]["max_tokens"] - task["tokens"]
+                                >= self._prompt_bound(messages, request_tools) + wanted)
+
+    @staticmethod
+    def _prompt_bound(messages: Sequence[Dict], request_tools: Sequence[Dict]) -> int:
+        # UTF-8 bytes plus envelope overhead upper-bounds ordinary BPE
+        # input tokens without depending on a provider-specific tokenizer.
+        encoded = json.dumps({"messages": messages, "tools": request_tools}, ensure_ascii=False).encode("utf-8")
+        return len(encoded) + 128 * (len(messages) + len(request_tools) + 1)
 
     def _enforce_context_budget(self, *, allow_checkpoint: bool, on_notice=None,
                                 extra: Sequence[Dict] = ()) -> bool:
@@ -577,10 +604,7 @@ class Agent:
                         pass
             extra = {"max_tokens": max_output}
             if task is not None:
-                # UTF-8 bytes plus envelope overhead upper-bounds ordinary BPE
-                # input tokens without depending on a provider-specific tokenizer.
-                encoded = json.dumps({"messages": messages, "tools": request_tools}, ensure_ascii=False).encode("utf-8")
-                prompt_bound = len(encoded) + 128 * (len(messages) + len(request_tools) + 1)
+                prompt_bound = self._prompt_bound(messages, request_tools)
                 remaining = task['snapshot']['budget']['max_tokens'] - task['tokens']
                 if remaining <= prompt_bound:
                     raise PermissionError("investigation token budget exhausted before LLM request")
