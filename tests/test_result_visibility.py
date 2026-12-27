@@ -77,6 +77,12 @@ class ResultVisibilityTests(unittest.TestCase):
         self.assertIn("免检", result["speak"])
         self.assertEqual(self.project("blacklist_query", result)["speak"], result["speak"])
 
+    def test_every_supported_combine_mode_is_readable(self):
+        from agent.tools.policy import ENUM_KEYS
+        for mode in ENUM_KEYS["decision_combine"]:
+            value = {"decision_combine": mode}
+            self.assertEqual(self.project("policy_history", value), value)
+
 
 if __name__ == "__main__":
     unittest.main()

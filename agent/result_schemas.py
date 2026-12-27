@@ -238,7 +238,7 @@ PUBLIC_VOCABULARY = {
     "state": frozenset(("open", "closed", "half_open")),
     "mode": frozenset(("local_rules", "remote_engine")),
     "engine_source": frozenset(("local_rules", "remote_engine")),
-    "decision_combine": frozenset(("worst", "score")),
+    "decision_combine": frozenset(("worst", "sequential", "vote", "weight")),
     "kind": frozenset(("mismatch", "appeal", "blacklist_add", "blacklist_remove",
                        "threshold_change", "appeal_resolve")),
     "direction": frozenset(("against", "by", "above", "below")),
