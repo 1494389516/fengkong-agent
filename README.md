@@ -208,7 +208,7 @@ python3 serve.py --port 8080
 | `FK_AUTO_ROUTE=0` | 关闭自动路由（默认开启：问题明确时只发送对应的小工具包，拿不准或追问换主题时用默认包） |
 | `FK_TZ_OFFSET_HOURS` | 设置业务时区偏移，默认 `+8` |
 
-模型地址和 token 预算在 `config.yaml` 中设置，默认每个案例最多 60,000 token。全部变量、网关签名、自建模型（千问 / vLLM）接入和依赖锁定方法见[配置说明](docs/configuration.md)。
+模型地址和 token 预算在 `config.yaml` 中设置，默认每个案例最多 500,000 token。全部变量、网关签名、自建模型（千问 / vLLM）接入和依赖锁定方法见[配置说明](docs/configuration.md)。
 
 ## 目录说明
 

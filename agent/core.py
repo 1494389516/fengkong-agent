@@ -41,7 +41,12 @@ UNREAD_PLACEHOLDER = "[未读:结果放不下,未展示。需要时缩小范围�
 _PLACEHOLDERS = (TRIM_PLACEHOLDER, UNREAD_PLACEHOLDER)
 SUMMARY_MESSAGE_CHARS = 500  # 历史摘要里每条消息的取样长度
 SUMMARY_INPUT_CHARS = 16000
+SUMMARY_OUTPUT_CHARS = 800  # 要求模型遵守的摘要长度;超过输出 token 上限的摘要会整条作废
 SUMMARY_PREFIX = "【历史摘要】\n"
+SUMMARY_REQUEST_PREFIX = "【最初提问】"
+SUMMARY_RESTORED_PREFIX = "【补回的账号】"
+SUMMARY_MAX_CHARS = 1700  # 补回账号后的长度上限,约等于 1024 token 的中文摘要
+_SUMMARY_UID = re.compile(r"(?<![A-Za-z0-9_])(?:UID_[0-9a-f]{8,16}|u_\d+|g_(?:norm|bot|ring|stl|rpt)_[A-Za-z0-9_]+)")
 
 # ⑤ checkpoint 摘要:每积累 N 次 ask 压缩一次旧历史。0 = 关闭(默认)。
 #   仅当"必须跨案例保留记忆、又不能 reset"时才开;否则优先用 ③ reset,更便宜也更缓存友好。
@@ -53,7 +58,7 @@ CHECKPOINT_EVERY = 0
 CONTEXT_EST_TOKEN_BUDGET = 24000
 # reset() marks a new case. Provider usage is authoritative after a call;
 # request estimates only reserve room before sending it.
-CASE_TOKEN_BUDGET = 60000
+CASE_TOKEN_BUDGET = 500000
 MAX_RESPONSE_TOKENS = 2048
 
 
@@ -408,6 +413,7 @@ class Agent:
         if (getattr(choice, "finish_reason", None) not in (None, "stop")
                 or choice.message.tool_calls or not summary.strip() or _TEXT_TOOL_CALL.search(summary)):
             return False
+        summary = self._restore_dropped(summary, first[len(SUMMARY_PREFIX):] if has_previous else "", body)
         self.messages = [
             {"role": "system", "content": self._system},
             {"role": "assistant", "content": SUMMARY_PREFIX + summary},
@@ -416,11 +422,40 @@ class Agent:
         return True
 
     @staticmethod
+    def _restore_dropped(summary: str, previous: str, body: List[Dict]) -> str:
+        """模型压缩时可能漏掉更早的内容:最初提问始终原样保留,旧摘要里被漏掉的账号按原行补回。"""
+        old = previous.splitlines()
+        request = next((line for line in old if line.startswith(SUMMARY_REQUEST_PREFIX)), None)
+        if request is None and not previous:
+            asked = next((m.get("content") or "" for m in body if m["role"] == "user"), "")
+            request = SUMMARY_REQUEST_PREFIX + " ".join(asked[:SUMMARY_MESSAGE_CHARS].split()) if asked else None
+        out = [line for line in summary.splitlines() if not line.startswith(SUMMARY_REQUEST_PREFIX)]
+        size = len("\n".join(out))
+        seen = set(_SUMMARY_UID.findall("\n".join(out)))
+        for line in old:
+            if line.startswith(SUMMARY_REQUEST_PREFIX):
+                continue
+            uids = set(_SUMMARY_UID.findall(line))
+            line = SUMMARY_RESTORED_PREFIX + line.removeprefix(SUMMARY_RESTORED_PREFIX)
+            if uids - seen and size + len(line) + 1 <= SUMMARY_MAX_CHARS:
+                out.append(line)
+                size += len(line) + 1
+                seen |= uids
+        return "\n".join(([request] if request else []) + out)
+
+    @staticmethod
     def _summary_messages(convo: str) -> List[Dict]:
         return [
             {"role": "system", "content":
-                "把下面的风控分析对话压成要点摘要,保留:关键结论、命中的名单/规则、"
-                "涉及的 uid/ip/设备及其风险判定;丢弃工具调用的过程细节。"},
+                "把下面的风控分析对话合并成一份要点摘要。它会替换原对话,没写进去的内容后续就查不到了。\n"
+                "开头若有" + SUMMARY_PREFIX.strip() + ",那是更早对话的唯一记录:其中的案例信息和每个账号都要写进新摘要,"
+                "即使后面的对话已经换了话题;可以缩短措辞,不能删掉账号。\n"
+                "输出格式:\n"
+                "案例:工单号、答复期限和用户提出的其他要求,原样保留;没有就写无。\n"
+                "账号:每个查过的 uid 一行,写判定、命中规则、最关键的一两条证据(含数值、设备或 IP)。\n"
+                "其他:跨账号关联、已提交的提案、尚未查清的缺口。\n"
+                "全文不超过 %d 字,不用表格,不写工具调用过程;写不下时先删细节,不删账号。"
+                % SUMMARY_OUTPUT_CHARS},
             {"role": "user", "content": convo},
         ]
 
@@ -437,7 +472,7 @@ class Agent:
                 [self.messages[0], *self.messages[cut:], {"role": "user", "content": _LAST_CALL_HINT}],
                 request_tools, wanted)
             # 摘要的输出计费一次,随后又作为下一次请求的输入;输入估算偏高,按两倍留。
-            needed = following + wanted + 3 * max_summary
+            needed = following + wanted + 3 * max_summary + SUMMARY_MESSAGE_CHARS  # 最初提问随摘要保留
             return self._case_request_limit(request, [], needed)[1] == needed
         except PermissionError:
             return False
