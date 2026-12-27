@@ -97,6 +97,28 @@ def _path_lock(lock_path: Path) -> threading.RLock:
         return lock
 
 
+_resolved_dirs = ContextVar("resolved_data_dirs", default=None)
+
+
+@contextmanager
+def pinned_data_dir() -> Iterator[None]:
+    """Resolve the data directory once per request; one request never spans two datasets."""
+    token = _resolved_dirs.set({})
+    try:
+        yield
+    finally:
+        _resolved_dirs.reset(token)
+
+
+def _resolve_dir(path: Path) -> Path:
+    resolved = _resolved_dirs.get()
+    if resolved is None:
+        return path.resolve()
+    if path not in resolved:
+        resolved[path] = path.resolve()
+    return resolved[path]
+
+
 def data_dir() -> Path:
     import sys
     from agent.tenancy import current_context, authorized_dataset
@@ -115,7 +137,7 @@ def data_dir() -> Path:
         return Path(scope.dataset).resolve()
     override = os.environ.get("FK_DATA_DIR")
     path = Path(override) if override else ROOT / "data" / "gen" if os.environ.get("FK_DATASET") == "gen" else ROOT / "data"
-    path = path.resolve()
+    path = _resolve_dir(path)
     if scope is not None:
         if (scope.dataset != str(path) or not os.environ.get("FK_SCOPE_TENANT")
                 or scope.tenant != os.environ["FK_SCOPE_TENANT"]):
