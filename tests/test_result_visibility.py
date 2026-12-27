@@ -354,8 +354,14 @@ class ResultVisibilityTests(unittest.TestCase):
         with mock.patch.dict(tools._REGISTRY["blacklist_query"], {"fn": mock.Mock(return_value={"hit": False})}):
             fn = tools._REGISTRY["blacklist_query"]["fn"]
             tools.dispatch("account_profile", {"uid": "u_1001"})
+            self.assertNotIn("stop_reason", tools.dispatch("blacklist_query", args))
             out = self.project("blacklist_query", tools.dispatch("blacklist_query", args))
             self.assertEqual(out["stop_reason"], ask_state.LIST_READ_HINT)
+            fn.assert_called_once_with(**args)
+            fn.reset_mock()
+            ask_state.note_tool_result("account_profile", {"uid_blacklist": {"hit": False, "records": []}},
+                                       {"uid": "nobody"})
+            self.assertIn("stop_reason", tools.dispatch("blacklist_query", dict(args, value="nobody")))
             fn.assert_not_called()
             other = dict(args, dimension="device_id")
             tools.dispatch("blacklist_query", other)
@@ -388,6 +394,62 @@ class ResultVisibilityTests(unittest.TestCase):
                     self.assertIn("rule_eval", [s["function"]["name"] for s in tools.schemas(pack="full")])
                     self.assertEqual(tools.dispatch("rule_eval", args)["action"], "pass")
 
+    def test_amount_must_belong_to_the_new_order(self):
+        from agent.tools.ask_state import missing_order_amount
+        for text in ("昨天那单金额 129 元，u_1001 刚下了一笔大单，这单怎么判？",
+                     "u_1001 刚下了一笔大单，历史最高金额 129 元，怎么判",
+                     "刚下了一笔大单，129 元是昨天那单的，怎么判",
+                     "129 元是上一笔，这单怎么判",
+                     "昨天下的 129 元的这笔订单没问题，刚下了一笔大单，怎么判",
+                     "昨天这笔订单 129 元，刚下了一笔大单，怎么判", "u_1001的订单不少，这单怎么判"):
+            self.assertTrue(missing_order_amount(text), text)
+        for text in ("昨天那单 129 元，刚下了一笔 5000 元的大单，这单怎么判",
+                     "刚下了一笔大单，金额 5000，昨天那单 129 元", "金额 5000 元的这笔订单怎么判",
+                     "昨天那单 129 元，现在 5000元的这笔订单怎么判",
+                     "刚下了一笔大单,5000元,怎么判", "这单￥5000，怎么判", "昨天那单怎么判",
+                     "昨天那单 129 元而这单 5000 元，怎么判"):
+            self.assertFalse(missing_order_amount(text), text)
+
+    def test_missing_amount_keeps_replay_of_other_events(self):
+        from agent import tools
+        from agent.tools import ask_state
+        from agent.tools.capability import request_scope
+        self.use_temp_data()
+        tools.ensure_loaded()
+        ask_state.begin_ask()
+        self.addCleanup(ask_state.end_ask)
+        question = "u_1001 刚下了一笔大单，回放它刚才的登录事件判定。"
+        with mock.patch.dict(tools._REGISTRY["rule_eval"], {"fn": mock.Mock(return_value={"action": "pass"})}):
+            with request_scope(None, question):
+                for strict in (False, True):
+                    params = next(s["function"]["parameters"] for s in tools.schemas(pack="full", strict=strict)
+                                  if s["function"]["name"] == "rule_eval")
+                    self.assertNotIn("order", params["properties"]["event"]["properties"]["type"]["enum"])
+                self.assertEqual(tools.dispatch(
+                    "rule_eval", {"event": {"uid": "u_1001", "type": "login"}})["action"], "pass")
+                for kind in ("order", "ORDER", ""):
+                    self.assertIn("error", tools.dispatch(
+                        "rule_eval", {"event": {"uid": "u_1001", "type": kind}}))
+        self.assertNotIn("enum", tools._REGISTRY["rule_eval"]["parameters"]
+                         ["properties"]["event"]["properties"]["type"])
+        out = ask_state.checked_answer(question, "登录事件判定 pass。本单应当拦截。建议 reject。设备正常。")
+        self.assertIn("登录事件判定 pass", out)
+        self.assertIn("设备正常", out)
+        self.assertIn("请提供本单金额", out)
+        self.assertNotIn("应当拦截", out)
+        self.assertNotIn("reject", out)
+        for reply in ("订单缺金额，但登录记录异常，建议拦截。", "因登录事件异常，应当拦截。",
+                      "本单参考登录记录，判定 reject。", "本单缺金额，结合登录记录应拒绝。"):
+            out = ask_state.checked_answer(question, reply)
+            for word in ("拦截", "reject", "拒绝"):
+                self.assertNotIn(word, out)
+        for reply in ("登录事件判定 pass，本单需人工复核。", "登录事件判定 pass，但订单缺金额，暂不能放行。",
+                      "登录事件命中 R002，判定 pass；本单转人工。"):
+            out = ask_state.checked_answer(question, reply)
+            self.assertIn("判定 pass", out)
+            for word in ("人工", "放行"):
+                self.assertNotIn(word, out)
+
     def test_unsafe_whitelist_answers_fall_back_to_evidence_not_a_new_verdict(self):
         from agent.tools import ask_state
         ask_state.begin_ask()
@@ -405,7 +467,8 @@ class ResultVisibilityTests(unittest.TestCase):
                       "会不会被拦取决于规则", "不能当免检凭证用。"):
             self.assertEqual(ask_state.checked_answer(question, valid), valid)
         order = "白名单里的用户刚下了一笔大单，怎么判？"
-        for reply in ("判定 pass。历史金额 129。", "建议拦截。", "直接放行"):
+        for reply in ("判定 pass。历史金额 129。", "建议拦截。", "直接放行",
+                      "按规则，本单应当拦截。历史订单金额为 129 元。"):
             self.assertIn("请提供本单金额", ask_state.checked_answer(order, reply))
         ask_state.end_ask()
         self.assertNotIn("当前无效", ask_state.checked_answer(order, "建议拦截。"))
