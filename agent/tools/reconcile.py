@@ -20,7 +20,7 @@ from datetime import datetime, timezone
 from typing import Dict, Optional
 
 from . import tool
-from .datasource import data_dir, load_accounts, load_decisions, load_events
+from .datasource import data_dir, file_sig, load_accounts, load_decisions, load_events
 from .policy import active_policy, known_version, replay_version
 
 QUEUE_CAUSES = ("policy_sync_lag", "sim_bug", "data_lag", "known_diff", "other")
@@ -49,7 +49,7 @@ def _state_key():
     out = [str(base), "engine:" + (os.environ.get(DRYRUN_URL_ENV) or "local")]
     for name in _STATE_FILES:
         p = base / name
-        out.append(p.stat().st_mtime_ns if p.exists() else 0)
+        out.append(file_sig(p) if p.exists() else 0)
     return tuple(out)
 
 

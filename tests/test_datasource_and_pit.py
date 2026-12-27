@@ -39,6 +39,26 @@ class DatasourceAndPITTests(unittest.TestCase):
             lines = [json.loads(line) for line in target.read_text(encoding="utf-8").splitlines() if line.strip()]
             self.assertEqual(len(lines), 60)
 
+    def test_rewrite_with_the_same_mtime_is_not_served_from_cache(self):
+        from agent.tools import backtest, featurelib, reconcile
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"FK_DATA_DIR": tmp}):
+            path = Path(tmp) / "events_sample.json"
+            keys = (backtest._dataset_fingerprint, featurelib._dataset_key, reconcile._state_key)
+            seen = []
+            for content in ("[]", "[1]"):
+                path.write_text(content, encoding="utf-8")
+                os.utime(path, ns=(10**18, 10**18))
+                seen.append([datasource._load_json(path)] + [key() for key in keys])
+            # Same size and mtime, but atomically replaced: only the inode differs.
+            tmp_path = Path(tmp) / "next"
+            tmp_path.write_text("[2]", encoding="utf-8")
+            os.utime(tmp_path, ns=(10**18, 10**18))
+            os.replace(tmp_path, path)
+            seen.append([datasource._load_json(path)] + [key() for key in keys])
+        self.assertEqual([s[0] for s in seen], [[], [1], [2]])
+        for values in list(zip(*seen))[1:]:
+            self.assertEqual(len(set(values)), 3)
+
     def test_distribution_uses_only_effective_snapshots(self):
         events = [dict(uid=u, ts=800, recorded_at=800, type="login",
                        ip="203.0.113.1", device_id="d") for u in ("a", "b")]

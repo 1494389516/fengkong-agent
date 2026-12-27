@@ -6,7 +6,7 @@
   FK_DATASET=gen         读 data/gen/(gen_sample.py 生成的大样本)
   默认                   读 data/(手工小样本,eval 的确定性基线)
 
-读缓存按 (路径, mtime_ns) 失效 —— 大样本下 rule_eval 每事件都要读全量事件,
+读缓存按 (路径, file_sig) 失效 —— 大样本下 rule_eval 每事件都要读全量事件,
 不缓存就是 O(N^2) 次 JSON 解析。
 
 落盘纪律(骨架期):JSON 状态文件必须 os.replace 原子写,跨线程/进程用 flock。
@@ -80,7 +80,7 @@ def event_snapshot_identity():
     return ("online_sql", ctx.tenant if ctx else None, ctx.app if ctx else None, tuple(versions))
 
 
-_cache: Dict[Path, Tuple[int, Any]] = {}
+_cache: Dict[Path, Tuple[tuple, Any]] = {}
 _cache_lock = threading.RLock()
 _io_locks: Dict[str, threading.RLock] = {}
 _io_locks_guard = threading.Lock()
@@ -187,6 +187,12 @@ def output_dir():
     return data_dir() / "out" if (current_context() or scope or os.environ.get("FK_AUTH_CONFIG")) else ROOT / "out"
 
 
+def file_sig(path: Path) -> Tuple[int, int, int]:
+    """文件版本标识。mtime 精度只有几毫秒,连续两次写入可能相同,须连同 inode 和大小比较。"""
+    st = path.stat()
+    return (st.st_ino, st.st_size, st.st_mtime_ns)
+
+
 def _load_json(path: Path):
     import copy
     import sys
@@ -201,18 +207,15 @@ def _load_json(path: Path):
             read_value(files[path.name])
             return copy.deepcopy(files[path.name])
     with _cache_lock:
-        try:
-            mtime = path.stat().st_mtime_ns
-        except FileNotFoundError:
-            raise
+        sig = file_sig(path)
         hit = _cache.get(path)
-        if hit and hit[0] == mtime:
+        if hit and hit[0] == sig:
             return hit[1]
         try:
             obj = json.loads(path.read_text(encoding="utf-8"))
         except json.JSONDecodeError as e:
             raise ValueError("JSON 损坏: %s (%s)" % (path, e)) from e
-        _cache[path] = (mtime, obj)
+        _cache[path] = (sig, obj)
         return obj
 
 
