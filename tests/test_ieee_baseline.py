@@ -40,6 +40,13 @@ class IeeeBaselineTests(unittest.TestCase):
         self.assertEqual(encoded["TransactionAmt"].tolist(), [10, 30, 40, 20, 5])
         self.assertNotIn("isFraud", encoded)
 
+    def test_missing_fields_do_not_merge_different_cards_into_one_client(self):
+        table = orders((100, 7, 1.0), (200, 8, 1.0), (300, 7, 1.0)).assign(D1=np.nan)
+        who = ib.client(table)
+        self.assertFalse(who.isna().any())
+        self.assertEqual(who[0], who[2])
+        self.assertNotEqual(who[0], who[1])
+
     def test_explain_ranks_contributions_by_size(self):
         class Model:
             booster_ = property(lambda self: self)

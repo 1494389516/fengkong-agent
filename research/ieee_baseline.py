@@ -67,9 +67,10 @@ def encode(orders, train):
 
 
 def client(orders):
-    """近似客户:同一张卡 + 地址 + 开卡日(D1 是距开卡的天数)。只用来划分新老客户,不进模型。"""
+    """近似客户:同一张卡 + 地址 + 开卡日(D1 是距开卡的天数)。缺失当作一个单独的取值。只用来划分新老客户,不进模型。"""
     opened = orders["TransactionDT"] // DAY - orders["D1"]
-    return orders["card1"].astype(str) + "/" + orders["addr1"].astype(str) + "/" + opened.astype(str)
+    parts = [part.fillna(-9999).astype(int).astype(str) for part in (orders["card1"], orders["addr1"], opened)]
+    return parts[0] + "/" + parts[1] + "/" + parts[2]
 
 
 def classifier(x, y):

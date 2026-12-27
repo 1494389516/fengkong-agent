@@ -22,7 +22,7 @@ python3 research/fraud_baseline.py --data <数据目录>   # 结果写到 out/fr
 ## IEEE-CIS 支付交易
 
 `research/ieee_baseline.py` 在字段更多的 IEEE-CIS 支付交易数据（59 万笔）上做同样的对比。数据受 Kaggle 竞赛 `ieee-fraud-detection` 的条款约束，
-需自行确认并下载，不随仓库分发。运行约 4 分钟，内存峰值约 4.4GB：
+需自行确认并下载，不随仓库分发。运行约 4 分钟，内存峰值约 4.6GB：
 
 ```bash
 python3 research/ieee_baseline.py --data <数据目录>   # 结果写到 out/ieee_baseline/report.md
@@ -39,5 +39,5 @@ python3 research/ieee_baseline.py --data <数据目录>   # 结果写到 out/iee
 | 三层决策树，不用匿名特征 | 0.723 | 4.4% | 0.83% |
 
 数据方提供的匿名特征（C、D、M、V、id 列）无法核实是否只用了交易当时的信息，所以另列不用它们的结果。
-只看近似的新客户，分类模型的 AUC 降到 0.860。结果来自这份数据的一个转传副本，只说明公开数据上的离线表现，
+只看近似的新客户，分类模型的 AUC 是 0.897。结果来自这份数据的一个转传副本，只说明公开数据上的离线表现，
 不代表真实业务效果，模型也没有接入在线判定。报告里还有单笔归因：风险分最高的交易主要受哪些特征影响。
