@@ -25,7 +25,7 @@ class InvestigationQueueTests(unittest.TestCase):
             registry[hashlib.sha256(name.encode()).hexdigest()] = {
                 "principal": name, "tenant": "t", "app": "a", "data_dir": str(root / "data"),
                 "source_kind": "test", "permissions": permissions, "expires_at": time.time() + 3600,
-                "tools": ["feature_stats"]}
+                "tools": ["feature_stats", "get_event_evidence"]}
         (root / "auth.json").write_text(json.dumps(registry))
         patcher = mock.patch.dict(os.environ, {
             "FK_AUTH_CONFIG": str(root / "auth.json"), "FK_AGENT_STATE_ROOT": str(root / "state"),
