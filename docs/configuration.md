@@ -1,0 +1,100 @@
+# 配置说明
+
+## 环境变量
+
+| 变量 | 作用 |
+|---|---|
+| `DEEPSEEK_API_KEY` | 调用 DeepSeek |
+| `FK_DATASET=gen` | 使用生成数据集 |
+| `FK_DATA_DIR=/path` | 指定数据目录，优先级高于 `FK_DATASET` |
+| `FK_PRIVACY=0` | 显式关闭敏感标识符脱敏（默认开启） |
+| `FK_ALLOW_INSECURE_LLM=1` | 测试环境二次确认：允许公网 LLM 在脱敏关闭时启动 |
+| `FK_OPERATOR` | 设置审批人标识 |
+| `FK_SERVE_TOKEN` | `/brief` 和 `/decide` 的 Bearer 令牌（至少 16 字符） |
+| `FK_OPERATOR_HMAC_SECRET` | 网关签名 `X-Operator` 身份的密钥 |
+| `FK_EVENT_MAX_AGE_SECONDS` | 在线事件允许的最大延迟，默认 300 秒 |
+| `FK_EVENT_MAX_FUTURE_SECONDS` | 在线事件允许的最大时钟超前，默认 30 秒 |
+| `FK_IDEMP_TTL_SECONDS` | 在线决策幂等记录保留时间，默认 7 天 |
+| `FK_IDEMP_MAX_RECORDS` | 幂等表最大记录数，默认 10000 |
+| `FK_AGENT_RUN_LOG=1` | 记录 Agent 运行指标 |
+| `FK_ENGINE_DRYRUN_URL` | 配置外部决策引擎试算接口 |
+| `FK_ENGINE_DRYRUN_TIMEOUT` | 设置决策引擎调用超时 |
+| `FK_ENGINE_EXTERNAL_BUDGET_MS` | 单次判定内远程引擎与模型调用的累计等待上限,默认 1000,最大 5000;不占用特征计算的 50 ms |
+| `FK_ENGINE_MODEL_URL` | 配置模型评分服务 |
+| `FK_FEATURE_ONLINE_MODULE` | 注入在线特征实现 |
+| `FK_TOOL_PACK` | 固定工具包并关闭自动路由；未设置时默认包为 `analyst` |
+| `FK_AUTO_ROUTE=0` | 关闭自动路由（默认开启：问题明确时只发送对应的小工具包，拿不准或追问换主题时用默认包） |
+| `FK_TZ_OFFSET_HOURS` | 设置业务时区偏移，默认 `+8` |
+
+脱敏默认开启。只有私有化模型或受控测试才应显式关闭：
+
+```bash
+FK_PRIVACY=0 python3 main.py
+```
+
+## 决策服务接口
+
+服务提供以下接口：
+
+- `POST /decide`：执行风险判定，事件必须含唯一 `event_id`；
+- `GET /health`：存活探针。非 scoped 模式下 readiness 返回 not_checked，完整就绪检查使用 production_readiness_check 工具；
+- `GET /brief`：获取值班摘要。
+
+`/brief` 与 `/decide` 须带 `Authorization: Bearer $FK_SERVE_TOKEN`；
+`/health` 用于存活探针，保持匿名。网关注入 `X-Operator` 时须同时
+按 `timestamp\noperator\nmethod\npath` 用 `FK_OPERATOR_HMAC_SECRET` 生成
+SHA-256 HMAC 签名。
+在线事件的 `ts` 默认只允许最多延迟 300 秒、超前 30 秒；判定时序特征
+使用服务端接收时间，客户端时间只作审计，避免回拨时间绕过速度规则。
+
+## Token 预算
+
+Agent 的 token 预算可在 `config.yaml` 调整，按 `reset()` 划分案例：默认每案例累计 60,000 token，单次模型输出最多 2,048 token；消息历史另有 24,000 token 的估算上限。每次请求前会按输入估算值预留额度，返回后按模型报告的实际用量计费；模型未报告用量时，按估算输入加预留输出扣费。输入估算不能保证与供应商分词完全一致，因此单次响应实际超额时会记录违规并拒绝该响应，但已经发生的 API 消耗无法撤销。运行日志记录案例 ID，可关联多轮对话和摘要请求。
+
+## 接入自建模型（千问 32B / vLLM）
+
+自建模型只用于 Agent Plane 的调查和解释，不参与在线判定。推理服务需要提供 OpenAI 兼容接口，并返回标准的 `tool_calls`。
+
+```bash
+vllm serve /path/to/model --served-model-name my-risk-model \
+  --max-model-len 40960 \
+  --enable-auto-tool-choice --tool-call-parser qwen4 --reasoning-parser qwen4
+```
+
+上面是 Qwen4-35B-A3B 的参数，需要 vLLM 0.36.0 以上，或用 `vllm/vllm-openai:qwen4` 镜像；KV 缓存和加速参数按显卡参考 [vLLM 部署说明](https://recipes.vllm.ai/Qwen/Qwen4-35B-A3B)。其他基座替换最后一行的解析器：
+
+| 基座 | 解析器参数 |
+|---|---|
+| Qwen4 | `--tool-call-parser qwen4 --reasoning-parser qwen4` |
+| Qwen2.5 | `--tool-call-parser hermes` |
+| Qwen3 | `--tool-call-parser hermes --reasoning-parser qwen3`；关闭思考再加 `--default-chat-template-kwargs '{"enable_thinking": false}'` |
+| QwQ-32B | `--tool-call-parser hermes --reasoning-parser deepseek_r1` |
+
+Qwen4 默认以 `high` 强度思考，思考内容也占用 `max_response_tokens`；上限太小时，模型可能还没给出结论就被截断。遇到空回答，Agent 会重试一次，仍为空就提示没有结论，此时应调大上限。
+
+以上解析器对应官方对话模板；改过模板或工具调用格式的模型，要换成匹配的解析器或自行注册。
+
+`config.yaml`：
+
+```yaml
+model: my-risk-model
+base_url: http://10.0.0.5:8000/v1   # 关闭脱敏时必须是 localhost 或内网 IP，内网域名会按公网处理
+context_token_budget: 24000
+case_token_budget: 60000
+max_response_tokens: 2048           # 开启思考时建议调大
+```
+
+上下文窗口要能装下 `context_token_budget` + 工具定义 + `max_response_tokens`。窗口较小时，调低前者，并设 `FK_TOOL_PACK=investigate`。`DEEPSEEK_API_KEY` 不能为空；服务端没有设 key 时可填任意值。
+
+模型输出格式出错时，工具不会执行：参数不是 JSON 对象会返回错误让模型重试；工具调用写成 `<tool_call>` 文本会重试一次，仍然出错就在回答开头注明，此时应检查解析器。
+
+## 依赖锁定
+
+`requirements.lock` 锁定 Python 3.11 及以上的完整依赖版本和哈希，Docker 镜像和 CI 都用它安装。
+Python 3.10 请改用 `requirements.txt`。修改 `requirements.txt` 后重新生成锁文件，
+`--exclude-newer` 填两周前的日期，避开刚发布的版本：
+
+```bash
+uv pip compile requirements.txt --universal --python-version 3.11 \
+  --generate-hashes --exclude-newer 2026-12-12 --upgrade -o requirements.lock
+```
