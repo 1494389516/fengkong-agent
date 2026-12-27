@@ -401,6 +401,37 @@ def load_labels() -> Dict[str, Dict]:
             if not k.startswith("_")}
 
 
+def _lookup(name: str, key: Any) -> Any:
+    """按键取一条。判定每单都要查,不能像 load_* 那样复制整张表。"""
+    if isinstance(key, str) and key.startswith("_"):
+        return None
+    try:
+        return _load_json(data_dir() / name).get(key)
+    except FileNotFoundError:
+        return None
+
+
+def account_record(uid: str) -> Any:
+    return _lookup("accounts.json", uid)
+
+
+def device_record(device_id: str) -> Any:
+    return _lookup("device_intel.json", device_id)
+
+
+def ip_record(segment: str) -> Any:
+    return _lookup("ip_intel.json", segment)
+
+
+def warm_rule_tables() -> None:
+    """在判定计时和数据库写锁之外解析刚更新的大表;读取问题留给规则去报告。"""
+    for name in ("accounts.json", "device_intel.json", "blacklist.json", "model_scores.json"):
+        try:
+            _load_json(data_dir() / name)
+        except (OSError, ValueError):
+            pass
+
+
 def load_accounts() -> Dict[str, Dict]:
     """账号主档(注册上下文 + 价值信息)。文件缺失返回空:临时数据集/
     旧数据集没有主档时,依赖它的规则(R004)与档案字段自动降级。"""

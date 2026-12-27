@@ -26,6 +26,7 @@ from .datasource import data_dir, load_events
 
 
 _uid_index_cache: Dict[str, tuple] = {}
+_INPUT_LIMITS = ("max_history_events", "max_event_bytes", "max_history_bytes")
 
 
 def _validate_runtime_catalog():
@@ -44,14 +45,21 @@ def _events_by_uid() -> Dict[str, List[Dict]]:
     key = _dataset_key()
     hit = _uid_index_cache.get("idx")
     from ..compute_budget import current_budget
+    budget = current_budget()
+    limits = budget and tuple(budget.contract[k] for k in _INPUT_LIMITS)
     # A cache warmed under looser limits must not bypass current input admission.
-    if hit and hit[0] == key and current_budget() is None:
+    if hit and hit[0] == key and (limits is None or (
+            hit[2] is not None and all(a <= b for a, b in zip(hit[2], limits)))):
         return hit[1]
     idx: Dict[str, List[Dict]] = {}
     for e in load_events():
         idx.setdefault(e["uid"], []).append(e)
-    _uid_index_cache["idx"] = (key, idx)
+    _uid_index_cache["idx"] = (key, idx, limits)
     return idx
+
+
+def warm_event_index() -> None:
+    _events_by_uid()
 
 
 def _visible_at(event, as_of_ts):

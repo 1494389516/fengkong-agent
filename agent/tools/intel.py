@@ -12,7 +12,7 @@ from math import asin, cos, radians, sin, sqrt
 from typing import Dict, List, Optional
 
 from . import tool
-from .datasource import load_device_intel, load_ip_intel
+from .datasource import device_record, ip_record
 
 MIN_JUMP_KM = 50  # 同城基站切换不算跳变
 
@@ -23,7 +23,7 @@ def _segment(ip: str) -> str:
 
 def ip_info(ip: str) -> Dict:
     seg = _segment(ip)
-    info = load_ip_intel().get(seg)
+    info = ip_record(seg)
     if not info:
         return {"ip": ip, "segment": seg, "type": "unknown", "risk": "unknown"}
     return {"ip": ip, "segment": seg, **info}
@@ -68,7 +68,7 @@ def geo_jumps(events_sorted: List[Dict], speed_limit_kmh: float) -> List[Dict]:
 
 
 def device_info(device_id: str) -> Dict:
-    info = load_device_intel().get(device_id)
+    info = device_record(device_id)
     if not info:
         return {"device_id": device_id, "known": False, "risk": "unknown"}
     return {"device_id": device_id, "known": True, **info}

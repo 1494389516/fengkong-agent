@@ -412,6 +412,12 @@ def _champion() -> Dict:
     return result
 
 
+def _champion_snapshot() -> Dict:
+    from .runtime_bundle import current_bundle
+    # 签名包本身不可变,模型分又可能很大,不逐单复制。
+    return _champion() if current_bundle() is not None else copy.deepcopy(_champion())
+
+
 def _validate_score(value):
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError("invalid_score: expected numeric score")
@@ -424,12 +430,10 @@ def _model_score_local(uid: str):
     """本地模型分数(骨架模拟模型服务):data/model_scores.json {uid: score}。
     这是离线实验/影子阶段的注入点,接真实系统后由 FK_ENGINE_MODEL_URL
     的模型服务取代。文件缺失或 uid 无分 -> None(无模型信号)。"""
-    from .tools.datasource import data_dir  # 惰性
-    import json as _j
-    p = data_dir() / "model_scores.json"
+    from .tools.datasource import data_dir, _load_json  # 惰性
     try:
-        data = _j.loads(p.read_text(encoding="utf-8"))
-    except (OSError, _j.JSONDecodeError, ValueError):
+        data = _load_json(data_dir() / "model_scores.json")
+    except (OSError, ValueError):
         return None
     if not isinstance(data, dict):
         return None
@@ -585,7 +589,7 @@ def _evaluate_event(event: Dict[str, Any],
     P0-2/P0-3 起,本地判定自动携带 active strategy 覆盖与 champion
     模型信号(R007,见 _apply_model_signal)。"""
     strategy = _active_strategy()
-    champion_snapshot = copy.deepcopy(_champion())
+    champion_snapshot = _champion_snapshot()
     if _overridden():
         r = _local_eval(event, use_current_policy, strategy, champion_snapshot)
         r["source"] = "local_rules"
@@ -633,6 +637,25 @@ def _evaluate_event(event: Dict[str, Any],
         return annotate_decision(r)
 
 
+def _local_batch(events, use_current_policy, strategy, champion_snapshot):
+    """逐条本地判定。历史只读取和索引一次,全部事件看同一份快照。"""
+    import uuid
+    from .compute_budget import ComputeBudgetExceeded, fallback_result, replay_input
+    from .tools.datasource import event_snapshot, load_events, warm_rule_tables
+    from .tools.featurelib import warm_event_index
+    contract = strategy.get("compute_contract")
+    warm_rule_tables()
+    try:
+        with replay_input(contract):
+            rows = load_events()
+    except ComputeBudgetExceeded as exc:
+        return [fallback_result(ev, exc) for ev in events]
+    with event_snapshot(rows, ("replay", uuid.uuid4().hex)):
+        with replay_input(contract):
+            warm_event_index()
+        return [_local_eval(ev, use_current_policy, strategy, champion_snapshot) for ev in events]
+
+
 def _evaluate_batch(events: List[Dict[str, Any]],
                    use_current_policy: bool = False) -> List[Dict[str, Any]]:
     """批量判定:全量工具(backtest/scan 的 account_verdicts)在远程模式下
@@ -642,11 +665,10 @@ def _evaluate_batch(events: List[Dict[str, Any]],
     if not events:
         return []
     strategy = _active_strategy()
-    champion_snapshot = copy.deepcopy(_champion())
+    champion_snapshot = _champion_snapshot()
     if _overridden() or not os.environ.get(DRYRUN_URL_ENV):
         out = []
-        for ev in events:
-            r = _local_eval(ev, use_current_policy, strategy, champion_snapshot)
+        for r in _local_batch(events, use_current_policy, strategy, champion_snapshot):
             r["source"] = "local_rules"
             out.append(annotate_decision(r))
         return out
@@ -654,8 +676,7 @@ def _evaluate_batch(events: List[Dict[str, Any]],
     lease = _circuit_acquire(circuit_key)
     if lease is None:
         out = []
-        for ev in events:
-            r = _local_eval(ev, use_current_policy, strategy, champion_snapshot)
+        for r in _local_batch(events, use_current_policy, strategy, champion_snapshot):
             r.update({"source": "local_rules_fallback", "degraded": True,
                       "circuit_open": True, "degraded_reason": "circuit_open",
                       "engine_error": "circuit_open: 远程连续失败,冷却期内不打引擎"})
@@ -684,8 +705,7 @@ def _evaluate_batch(events: List[Dict[str, Any]],
         out = []
         with _circuit_lock:
             opened = _circuit_state(circuit_key)["state"] == "open"
-        for ev in events:
-            r = _local_eval(ev, use_current_policy, strategy, champion_snapshot)
+        for r in _local_batch(events, use_current_policy, strategy, champion_snapshot):
             r.update({"source": "local_rules_fallback", "degraded": True,
                       "engine_error": "%s: %s" % (type(e).__name__, e)})
             if opened:
@@ -735,9 +755,9 @@ def _bound_model_score(uid, event):
     if bundle is not None:
         record = bundle["model"].get("scores", {}).get(uid)
     else:
-        from .tools.datasource import data_dir
+        from .tools.datasource import data_dir, _load_json
         try:
-            record = json.loads((data_dir() / "model_scores.json").read_text()).get(uid)
+            record = _load_json(data_dir() / "model_scores.json").get(uid)
         except (OSError, ValueError, AttributeError):
             record = None
     if isinstance(record, dict):
@@ -752,7 +772,7 @@ def simulate_local(event, use_current_policy=False):
     from .runtime_bundle import request_bundle
     with request_bundle():
         return annotate_decision(_local_eval(event, use_current_policy, _active_strategy(),
-                                             copy.deepcopy(_champion())))
+                                             _champion_snapshot()))
 
 
 def evaluate_event(event, use_current_policy=False):
