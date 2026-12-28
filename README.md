@@ -245,7 +245,6 @@ pip install ./native
 | `knowledge/` | 检索用的风控知识条目 |
 | `deploy/` | Docker Compose、PostgreSQL 和配置示例 |
 | `docs/` | 架构、配置和专题文档 |
-| `research/` | 离线算法研究，不接入在线判定 |
 | `experiments/` | 已归档的技术实验 |
 | `scripts/` | SDK 契约文件同步脚本 |
 | `eval/`、`tests/` | CI 使用的检查 |
