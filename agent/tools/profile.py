@@ -15,7 +15,7 @@ import json
 from typing import Dict, List, Optional
 
 from . import tool
-from .ask_state import PROFILE_HINT, WHITELIST_HINT
+from .ask_state import NON_ORDER_TYPES, PROFILE_HINT, WHITELIST_HINT
 from .backtest import account_verdicts
 from .blacklist import blacklist_query
 from .datasource import audit_log_path, load_accounts, load_events, load_reports
@@ -39,6 +39,13 @@ def _value_tier(ltv: float) -> Dict:
                 "note": "有消费历史:处置前核对自身基线偏离,避免误伤存量用户"}
     return {"ltv": ltv, "tier": "low",
             "note": "低/零价值账号:误伤代价低,可按规则从严处置"}
+
+
+def _latest_events(mine: List[Dict]) -> List[Dict]:
+    """登录等事件各取最近一次,供 rule_eval 回放;订单不给,避免拿旧单试算新单。"""
+    latest = {e["type"]: e for e in mine if e["type"] in NON_ORDER_TYPES}
+    return [{k: e[k] for k in ("type", "ts", "device_id", "ip") if e.get(k) is not None}
+            for e in latest.values()]
 
 
 def _disposal_history(uid: str) -> List[Dict]:
@@ -71,7 +78,7 @@ def _with_history(result: Dict, uid: str) -> Dict:
 @tool(
     name="account_profile",
     description=(
-        "账号一站式调查档案:主档、账龄/首单间隔、LTV、当前判定与命中规则、"
+        "账号一站式调查档案:主档、账龄/首单间隔、最近登录、LTV、当前判定与命中规则、"
         "监控与地理跳变、IP 类型统计、uid 名单含失效记录、设备关联、举报及审批史、历史自动调查(仅供参考,不是当前证据)。调查账号先调用。"
         "若返回 next_action=stop,停止调查,勿再拆查名单/特征/监控/体检。"
         "档案已有字段勿重复调 blacklist_query/ip_intel/device_intel,缺失时才补。"
@@ -155,6 +162,7 @@ def account_profile(uid: str):
 
     if mine:
         result["current_verdict"] = account_verdicts([uid], events)[uid]
+        result["latest_events"] = _latest_events(mine)
         feats = feature_stats(uid)
         result["features"] = feats
         result["behavior_paths"] = feats.get("behavior")  # 序列签名,档案顶层直读

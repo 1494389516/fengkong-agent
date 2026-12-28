@@ -130,6 +130,16 @@ def user_requests_immediate_land(text: str) -> bool:
     return any(_positive_hit(t, kw.lower()) for kw in _IMMEDIATE_LAND)
 
 
+def mentions_weak_write(text: str) -> bool:
+    """提到升黑、出灰、回滚等动作,不代表点名要求写入。"""
+    return any(kw in text.lower() for kw in _WRITE_WEAK)
+
+
+def proposal_allowed(text: str) -> bool:
+    """用户原话是否允许提交待审批提案。"""
+    return user_requests_write(text) and not user_requests_immediate_land(text)
+
+
 def _negated_at(text: str, idx: int) -> bool:
     return any(n in text[max(0, idx - 4):idx] for n in _WRITE_NEG)
 
