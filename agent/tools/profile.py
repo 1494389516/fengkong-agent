@@ -135,9 +135,11 @@ def account_profile(uid: str):
         if mine and acct.get("register_device"):
             used_devices = distinct_values(mine, "device_id")
             if used_devices and acct["register_device"] not in used_devices:
+                gaps = sum(not distinct_values([e], "device_id") for e in mine)
+                scope = "近期有设备号的事件(另有 %d 条缺设备号)" % gaps if gaps else "近期事件"
                 result["registration_flags"] = reg_flags + [
-                    "近期事件全部来自非注册设备(注册 %s,近期 %s)" % (
-                        acct["register_device"], "、".join(sorted(used_devices)))]
+                    "%s全部来自非注册设备(注册 %s,近期 %s)" % (
+                        scope, acct["register_device"], "、".join(sorted(used_devices)))]
         result["value"] = _value_tier(acct.get("ltv", 0.0))
 
     # 当前名单状态与历史事件的实际降档分开。保留失效记录，避免把“不适用”误当作“从未加白”。
