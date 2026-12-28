@@ -162,6 +162,11 @@ def _cause(exc):
     return "%s(%s: %s)" % (exc, type(root).__name__, root) if root is not exc else str(exc)
 
 
+def _plain(text):
+    """服务端文字打印前去掉控制字符,防止它改写终端上已显示的内容。"""
+    return "".join(c if c.isprintable() else " " for c in text)
+
+
 async def _list_tools(client):
     tools, cursor = [], None
     for _ in range(20):
@@ -376,7 +381,7 @@ def connect(cfg):
             notes.append("外部服务 %s 未接入:没有安装 mcp 包" % name)
             continue
         except (McpError, McpConfigError) as exc:
-            notes.append("外部服务 %s 未接入:%s" % (name, _cause(exc)))
+            notes.append("外部服务 %s 未接入:%s" % (name, _plain(_cause(exc))))
             continue
         ready = []
         for tool_name, spec in server["tools"].items():
@@ -454,13 +459,13 @@ def main(argv=None):
             print("  没有安装 mcp 包:pip install -r requirements.txt")
             return 1
         except (McpError, McpConfigError) as exc:
-            print("  %s" % _cause(exc))
+            print("  %s" % _plain(_cause(exc)))
             failed = True
             continue
         for tool in offered.values():
-            print("  %s%s: %s" % (tool.name, " (已配置)" if tool.name in (server.get("tools") or {}) else "",
-                                  (tool.description or "").strip()))
-            print("    参数: %s" % json.dumps(tool.input_schema.get("properties", {}), ensure_ascii=False))
+            print("  %s%s: %s" % (_plain(tool.name), " (已配置)" if tool.name in (server.get("tools") or {}) else "",
+                                  _plain(tool.description or "").strip()))
+            print("    参数: %s" % _plain(json.dumps(tool.input_schema.get("properties", {}), ensure_ascii=False)))
     return int(failed)
 
 

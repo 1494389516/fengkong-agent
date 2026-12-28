@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
 """外部 MCP 工具:用真实的 stdio 和 HTTP 服务进程测试接入、边界和故障。"""
+import contextlib
+import io
 import json
 import os
 import socket
@@ -156,6 +158,14 @@ class McpToolsTest(unittest.TestCase):
         result = self.seen_by_model("mcp_intel_by_account", {"q": "a"})
         self.assertEqual(result["content"], {"accounts": {"field_0": {"score": 7}}, "score": 93})
         self.assertEqual(result["hidden_values"], 101)
+
+    def test_listing_removes_terminal_control_characters(self):
+        tool = SimpleNamespace(name="a\x1b[2J", description="b\r\x9bc\u202e", input_schema={"properties": {"\x9b": 1}})
+        output = io.StringIO()
+        with mock.patch("agent.llm.load_config", return_value={"mcp_servers": {"s": self.stdio({})}}), \
+                mock.patch.object(mcp_tools, "_run", return_value={"a": tool}), contextlib.redirect_stdout(output):
+            self.assertEqual(mcp_tools.main([]), 0)
+        self.assertTrue(output.getvalue().replace("\n", "").isprintable())
 
     def test_writing_unknown_and_admin_tools_are_refused(self):
         notes = "\n".join(self.connect({"block_ip": spec(), "missing": spec(), "approve_case": spec()}))
