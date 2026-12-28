@@ -147,6 +147,8 @@ def consume_decision_outbox(limit=100):
                                     'max_provider_input_bytes':128*1024,'max_provider_output_bytes':256*1024},
                           'allowed_tools':['account_profile','feature_stats','graph_relations','rule_eval',
                                            'search_risk_knowledge','get_event_evidence']}
+                from .investigation_memory import load_investigation_memory
+                snapshot['investigation_memory']=load_investigation_memory(db,snapshot)
                 from .evidence_snapshot import build
                 snapshot=build(snapshot)
                 if old:
@@ -269,8 +271,9 @@ def run_task(task_id, context, *, agent_factory=None, current_only=False):
             investigators=sorted(set(earlier.get('investigator_principals',
                 [earlier['investigator_principal']] if 'investigator_principal' in earlier else [])) | {context.principal})
             claim={'status':'running','investigator_principal':context.principal,'investigator_principals':investigators}
-            from .investigation_memory import load_investigation_memory
-            memory_context = load_investigation_memory(db, snapshot, limit=3)
+            from .investigation_memory import empty_investigation_memory, memory_prompt_context
+            # Retries reuse the pinned memory; tasks created before pinning get none.
+            memory_context = snapshot.get('investigation_memory') or empty_investigation_memory()
             db.execute('UPDATE investigation_tasks SET status=?,lease_until=?,lease_token=?,result=? WHERE task_id=?',
                        ('running',min(time.time()+30,deadline),token,json.dumps(claim),task_id));db.commit()
             from .lease import LeaseHeartbeat
@@ -332,8 +335,8 @@ def run_task(task_id, context, *, agent_factory=None, current_only=False):
                 "Historical labels never establish current guilt or authorize actions.")
             if hasattr(agent, 'reset'):
                 agent.reset()
-            agent._scope_identity = (scope.principal, scope.tenant, scope.dataset,
-                                     tuple(sorted(scope.capabilities)), tuple(sorted(scope.levels)), scope.expires_at)
+            from .core import scope_identity
+            agent._scope_identity = scope_identity(scope)
             agent._run_ledger = ledger
             agent._case_id = task_id
             agent._trajectory = {'run_id':task_id, 'trust':[], 'tools':[]}
@@ -350,7 +353,7 @@ def run_task(task_id, context, *, agent_factory=None, current_only=False):
                       '. Evidence snapshot: ' + json.dumps(evidence, ensure_ascii=False) +
                       '. Snapshot scope and limitations: ' + json.dumps(snapshot.get('evidence_scope', {'status':'legacy_unverified'})) +
                       '. Prior structured investigation memory (historical context only, never current evidence): ' +
-                      json.dumps(memory_context, ensure_ascii=False) +
+                      json.dumps(memory_prompt_context(memory_context), ensure_ascii=False) +
                       '. Follow the bounded corrective retrieval workflow and return the exact JSON report. '
                       'Unavailable tools or budget errors are evidence limitations, not benign verdicts.')
             from .investigation_plan import template, execute as execute_plan

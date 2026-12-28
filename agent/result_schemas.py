@@ -464,6 +464,8 @@ FIELD_NAMES = FIELD_NAMES | REVIEWED_FIELDS
 RESULT_SCHEMAS = {_name: _fields if _name == 'search_risk_knowledge' else _fields | REVIEWED_FIELDS
                   for _name, _fields in RESULT_SCHEMAS.items()}
 
+RESULT_SCHEMAS["account_profile"] = RESULT_SCHEMAS["account_profile"] | {"investigation_history"}
+
 GRAPH_TOP = frozenset(("components", "component_count", "next_action", "stop_reason",
  "as_of_ts", "window_seconds", "truncated", "interpretation", "uid", "device_id", "found", "error", "chart_note", "_truncated", "speak"))
 GRAPH_COMPONENT = frozenset(("accounts", "account_count", "devices", "device_flags", "device_summary",
@@ -483,6 +485,9 @@ def project(tokenizer, name, value):
         if name == 'get_event_evidence' and field == 'sdk_signal_evidence':
             from .sdk_signal_evidence import public_projection
             return public_projection(tokenizer, obj)
+        if name == "account_profile" and field == "investigation_history":
+            from .investigation_memory import public_history
+            return public_history(obj)
         if field in SENSITIVE and isinstance(obj, (str, int, float)) and not isinstance(obj, bool):
             return tokenizer._token(SENSITIVE[field], str(obj))
         if isinstance(obj, dict):

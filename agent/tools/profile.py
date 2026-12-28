@@ -66,11 +66,20 @@ def _disposal_history(uid: str) -> List[Dict]:
     return out
 
 
+def _with_history(result: Dict, uid: str) -> Dict:
+    """附上后台自动调查的历史结论;没有记录或无权查看时不加字段。"""
+    from ..investigation_memory import investigation_history
+    history = investigation_history(uid)
+    if history:
+        result["investigation_history"] = history
+    return result
+
+
 @tool(
     name="account_profile",
     description=(
         "账号一站式调查档案:主档、账龄/首单间隔、最近登录、LTV、当前判定与命中规则、"
-        "监控与地理跳变、IP 类型统计、uid 名单含失效记录、设备关联、举报及审批史。调查账号先调用。"
+        "监控与地理跳变、IP 类型统计、uid 名单含失效记录、设备关联、举报及审批史、历史自动调查(仅供参考,不是当前证据)。调查账号先调用。"
         "若返回 next_action=stop,停止调查,勿再拆查名单/特征/监控/体检。"
         "档案已有字段勿重复调 blacklist_query/ip_intel/device_intel,缺失时才补。"
         "关联分量内勿逐个查账号,用 graph_relations/device_intel 的 member_verdicts。"
@@ -90,7 +99,7 @@ def account_profile(uid: str):
         # 只改 description 不够 —— 下一轮决策看的是返回值,不是 schema 末尾那句。
         bl = blacklist_query("uid", uid)
         against = [r for r in load_reports() if r.get("reported_uid") == uid]
-        return {
+        return _with_history({
             "next_action": "stop",
             "stop_reason": (
                 "主档与事件均不存在,该 uid 在本数据集查无此号。"
@@ -109,7 +118,7 @@ def account_profile(uid: str):
                 "categories": sorted({r.get("category") for r in against}),
             } if against else {"count": 0},
             "disposal_history": _disposal_history(uid),
-        }
+        }, uid)
 
     result: Dict = {"uid": uid, "found_account": acct is not None,
                     "found_events": bool(mine)}
@@ -183,4 +192,4 @@ def account_profile(uid: str):
     } if against else {"count": 0}
 
     result["disposal_history"] = _disposal_history(uid)
-    return result
+    return _with_history(result, uid)

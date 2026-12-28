@@ -16,6 +16,7 @@ data/analyst_overrides.jsonl
 data/decision_lineage.jsonl
 data/decide_idemp.json
 data/idemp_claims/
+data/agent_sessions/
 data/shadow_artifacts/
 data/experiments.json
 data/*.lock
