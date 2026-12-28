@@ -2,11 +2,13 @@
 import contextlib
 import io
 import json
+import os
 import threading
 import time
 import unittest
 from email.utils import formatdate
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 from unittest import mock
 
 from agent import graph_risk, graph_worker, graph_worker_health, llm
@@ -100,6 +102,14 @@ class ModelCallTests(unittest.TestCase):
         self.call((429, {"Retry-After": formatdate(time.time() + 3, usegmt=True)}), 200)
         self.assertGreater(time.monotonic() - started, 1.5)
         self.call((429, {"Retry-After": "soon"}), 200)
+
+    def test_retry_date_without_a_zone_is_utc(self):
+        self.addCleanup(time.tzset)
+        with mock.patch.dict(os.environ, {"TZ": "Asia/Shanghai"}):
+            time.tzset()
+            error = SimpleNamespace(response=SimpleNamespace(
+                headers={"retry-after": time.asctime(time.gmtime(time.time() + 60))}))
+            self.assertAlmostEqual(llm._retry_after(error), 60, delta=2)
 
     def test_keepalive_bytes_cannot_extend_the_total_wait(self):
         started = time.monotonic()
