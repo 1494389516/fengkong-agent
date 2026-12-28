@@ -14,6 +14,7 @@ import uuid
 
 from .core import scope_identity
 from .privacy import _TOKEN_RE, Tokenizer
+from .tenancy import current_context
 from .tools import packs
 from .tools.datasource import agent_state_dir, atomic_write_json, file_sig, load_accounts, load_events
 from .versioning import snapshot as version_snapshot
@@ -62,6 +63,11 @@ def _owner(scope):
     return [scope.principal, scope.tenant, scope.dataset]
 
 
+def _permissions():
+    context = current_context()
+    return sorted(context.permissions) if context else []
+
+
 def _read(session_id, scope):
     path = _path(session_id)
     try:
@@ -100,6 +106,7 @@ class SavedSession:
         body = {
             "version": VERSION, "owner": _owner(scope),
             "capabilities": sorted(scope.capabilities), "levels": sorted(scope.levels),
+            "permissions": _permissions(),
             "saved_at": time.time(), "messages": agent.messages[1:],
             "trimmed": sorted(agent._trimmed.items()),
             "state": {key: getattr(agent, key) for key in _STATE},
@@ -156,7 +163,8 @@ def resume(agent, scope, session_id):
     body, signature = _read(session_id, scope)
     if not agent._privacy:
         raise ValueError("脱敏已关闭,不能恢复脱敏对话")
-    if not (set(body["levels"]) <= set(scope.levels)
+    if not (set(body["permissions"]) <= set(_permissions())
+            and set(body["levels"]) <= set(scope.levels)
             and set(body["capabilities"]) <= set(scope.capabilities)):
         raise PermissionError("当前权限小于保存时的权限,不能恢复")
     tokenizer = _tokenizer(body, _local_identifiers())

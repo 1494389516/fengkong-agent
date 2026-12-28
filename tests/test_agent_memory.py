@@ -286,6 +286,12 @@ class SavedSessionTests(unittest.TestCase):
         weaker = self.make_scope(levels=("read",))
         with request_scope(weaker), self.assertRaises(PermissionError):
             sessions.resume(Agent(), weaker, session.id)
+        agent, session = self.saved()
+        with mock.patch("agent.sessions._permissions", return_value=["agent.run", "cases.read"]):
+            session.save(agent, self.scope)
+        with mock.patch("agent.sessions._permissions", return_value=["agent.run"]), \
+                self.assertRaises(PermissionError):
+            sessions.resume(Agent(), self.scope, session.id)
         for bad in ("../../etc/passwd", "", "zz"):
             self.assertRaises(ValueError, sessions.resume, Agent(), self.scope, bad)
 
