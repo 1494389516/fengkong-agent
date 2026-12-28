@@ -1,4 +1,5 @@
 """Concurrent decisions queue fairly for the SQLite write lock and share durable exports."""
+import hashlib
 import json
 import os
 import sqlite3
@@ -6,10 +7,13 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.error
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
+import serve
 from agent.storage import begin_write, write_queue
 from agent.tools import online_store
 
@@ -57,6 +61,23 @@ class QueueCase(unittest.TestCase):
         held.release()
         self.queue.acquire("k", 0).release()
         self.assertEqual(self.queue.depth("k"), 0)
+
+    def test_stats_count_waiters_waits_and_timeouts(self):
+        self.assertEqual(self.queue.stats("k"), (0, 0, 0, 0, 0, 0))
+        held = self.queue.acquire("k", 1)
+        with self.assertRaises(TimeoutError):
+            self.queue.acquire("k", 0.05)
+        thread = self.wait_in_line([], "a", 2)
+        time.sleep(0.02)
+        waiting, oldest, acquired, timeouts, total, longest = self.queue.stats("k")
+        self.assertEqual((waiting, acquired, timeouts), (1, 1, 1))
+        self.assertGreaterEqual(oldest, 0.02)
+        self.assertGreaterEqual(longest, 0.05)
+        held.release()
+        thread.join(5)
+        waiting, oldest, acquired, timeouts, after, _ = self.queue.stats("k")
+        self.assertEqual((waiting, oldest, acquired, timeouts), (0, 0, 2, 1))
+        self.assertGreaterEqual(after, total + 0.02)
 
     def test_dropped_turn_is_released(self):
         turn = self.queue.acquire("k", 1)
@@ -139,18 +160,105 @@ class ConcurrentDecisionCase(unittest.TestCase):
         first, second = online_store.connect(), online_store.connect()
         self.addCleanup(second.close)
         begin_write(first)
-        with self.assertRaises(sqlite3.OperationalError):
+        with self.assertRaises(sqlite3.OperationalError) as nested:
             begin_write(first)
+        self.assertNotIsInstance(nested.exception, write_queue.WriteBusy)
         first.close()
         blocker = sqlite3.connect(self.data / "online.sqlite3")
         self.addCleanup(blocker.close)
         blocker.execute("BEGIN IMMEDIATE")
         second.execute("PRAGMA busy_timeout=1")
-        with self.assertRaises(sqlite3.OperationalError):
+        with self.assertRaises(write_queue.WriteBusy):
             begin_write(second)
         blocker.rollback()
         begin_write(second)
         second.rollback()
+
+
+class BusyServiceCase(unittest.TestCase):
+    TOKEN = "t" * 20
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.data = Path(tmp.name)
+        patcher = mock.patch.dict(os.environ, {
+            "FK_DATA_DIR": tmp.name, "FK_STORAGE_BACKEND": "sqlite", "FK_SERVE_TOKEN": self.TOKEN,
+            "FK_SERVE_LOG_PATH": str(self.data / "log.jsonl")})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for name in ("FK_AUTH_CONFIG", "FK_RUNTIME_BUNDLE_DIR"):
+            os.environ.pop(name, None)
+        compute = mock.patch.object(serve, "_compute", lambda event, operator: {"action": "pass"})
+        compute.start()
+        self.addCleanup(compute.stop)
+        self.server = serve.BoundedThreadingHTTPServer(("127.0.0.1", 0), serve.Handler, max_concurrency=4)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+
+    def call(self, path, body=None, token=TOKEN):
+        request = urllib.request.Request(
+            "http://127.0.0.1:%d%s" % (self.server.server_address[1], path),
+            data=None if body is None else json.dumps(body).encode(),
+            headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(request, timeout=20) as response:
+                return response.status, json.loads(response.read()), response.headers
+        except urllib.error.HTTPError as error:
+            return error.code, json.loads(error.read()), error.headers
+
+    def use_tenants(self, **permissions):
+        rows = {}
+        for tenant, granted in permissions.items():
+            (self.data / tenant).mkdir()
+            rows[hashlib.sha256(tenant.encode()).hexdigest()] = {
+                "principal": "p", "tenant": tenant, "app": "app", "data_dir": str(self.data / tenant),
+                "source_kind": "business", "permissions": granted, "expires_at": time.time() + 60}
+        path = self.data / "auth.json"
+        path.write_text(json.dumps(rows))
+        os.environ["FK_AUTH_CONFIG"] = str(path)
+
+    def assert_busy_then_retry(self, holder, path="/decide", token=TOKEN):
+        event = {"event_id": "e1", "uid": "u", "type": "login", "ts": time.time()}
+        begin_write(holder)
+        with self.assertLogs("serve", "WARNING"):
+            status, body, headers = self.call(path, event, token)
+        self.assertEqual((status, body["error"], body["retry_after_seconds"]), (503, "busy", 5))
+        self.assertIn("same event_id", body["detail"])
+        self.assertEqual(headers["Retry-After"], "5")
+        holder.rollback()
+        status, body, _ = self.call(path, event, token)
+        self.assertEqual((status, body["idempotent_replay"]), (200, False))
+
+    @unittest.skipUnless(write_queue.enabled(), "native extension not installed")
+    def test_queue_timeout_is_retryable_and_visible(self):
+        holder = online_store.connect()
+        self.addCleanup(holder.close)
+        with mock.patch.object(write_queue, "WAIT_SECONDS", 0.05):
+            self.assert_busy_then_retry(holder)
+        self.assertEqual(self.call("/queue", token="wrong")[0], 401)
+        status, stats, _ = self.call("/queue")
+        self.assertEqual((status, stats["enabled"], stats["waiting"], stats["timeouts"]), (200, True, 0, 1))
+        self.assertGreaterEqual(stats["wait_ms_max"], 50)
+
+    @unittest.skipUnless(write_queue.enabled(), "native extension not installed")
+    def test_scoped_credentials_see_only_their_own_queue(self):
+        self.use_tenants(a=["decisions.write", "queue.read"], b=["queue.read"], c=["decisions.write"])
+        with mock.patch.dict(os.environ, {"FK_DATA_DIR": str(self.data / "a")}):
+            holder = online_store.connect()
+        self.addCleanup(holder.close)
+        with mock.patch.object(write_queue, "WAIT_SECONDS", 0.05):
+            self.assert_busy_then_retry(holder, token="a")
+        self.assertEqual(self.call("/queue", token="a")[1]["timeouts"], 1)
+        self.assertEqual(self.call("/queue", token="b")[1]["acquired"], 0)
+        self.assertEqual(self.call("/queue", token="c")[0], 403)
+
+    def test_queue_is_reported_as_disabled(self):
+        with mock.patch.object(write_queue, "_queue", None):
+            self.assertEqual(self.call("/queue")[:2], (200, {"enabled": False}))
+        with mock.patch.dict(os.environ, {"FK_STORAGE_BACKEND": "postgres"}):
+            self.assertEqual(self.call("/queue")[:2], (200, {"enabled": False}))
 
 
 if __name__ == "__main__":

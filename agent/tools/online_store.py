@@ -5,7 +5,7 @@ boundary. Read/check/write decision transactions serialize within a namespace.
 """
 from ..storage import (postgres, begin_write, order_column, json_text,
                        namespace)
-from ..storage.write_queue import QueuedConnection, share_export
+from ..storage.write_queue import QueuedConnection, share_export, stats as _queue_stats
 import hashlib
 import json
 import os
@@ -86,6 +86,13 @@ def connect(*, _migration=False):
                 _INITIALIZED_DBS.add((resolved, new_inode))
     db.execute("PRAGMA synchronous=FULL")
     return db
+
+
+def write_queue_stats():
+    """Write queue state of the current dataset; PostgreSQL does not use the queue."""
+    if postgres():
+        return {"enabled": False}
+    return _queue_stats(str((data_dir() / "online.sqlite3").resolve()))
 
 
 def _fault(stage):

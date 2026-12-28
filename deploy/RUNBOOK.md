@@ -25,6 +25,7 @@ docker compose -f deploy/compose.yaml logs --tail 200 runtime postgres
 | `credentials: expired`、`partly_expired` 或 `failed` | 更新 `config/runtime-auth.json`，下次请求时生效 |
 | `runtime_bundle: failed` | 检查签名包和公钥，按 [README.md](README.md) 重新发布或回滚 |
 | `runtime_bundle: last_known_good` | 仍可判定，但结果带 `degraded`；尽快重新发布 |
+| 判定返回 503 `busy`（仅 SQLite） | 等写锁超时，稍后用同一个 `event_id` 重试。持续出现时查 `/queue` 的 `waiting` 和 `timeouts`，再看日志里是排队超时还是被其他进程占锁 |
 | 更新后出错 | 切回上一个正常的提交，重新 `build` 并 `up -d` 这个服务。使用签名策略包时，策略包和代码要一起回滚 |
 | 只有 Agent 报错 | 查 DeepSeek 余额和网络，不影响在线判定 |
 

@@ -200,8 +200,11 @@ pip install ./native
 | `GET /brief` | 获取值班摘要 |
 | `GET /health` | 存活探针，匿名访问；只说明进程活着 |
 | `GET /ready` | 就绪探针，匿名访问；检查凭证、在线库和策略包，异常时返回 503 |
+| `GET /queue` | 查询 SQLite 写入排队人数、等待时长和超时次数 |
 
-`/decide` 和 `/brief` 可用 `FK_SERVE_TOKEN` 鉴权；`/decisions`、`/reports`、`/cases` 和 `/evidence/{id}` 需要用 `FK_AUTH_CONFIG` 配置租户凭证。在线事件的时间默认最多延迟 300 秒、超前 30 秒。
+`/decide`、`/brief` 和 `/queue` 可用 `FK_SERVE_TOKEN` 鉴权；`/decisions`、`/reports`、`/cases` 和 `/evidence/{id}` 需要用 `FK_AUTH_CONFIG` 配置租户凭证。在线事件的时间默认最多延迟 300 秒、超前 30 秒。
+
+使用 SQLite 时，等写锁超时返回 503 和 `Retry-After`，本次没有写入，用同一个 `event_id` 重试即可。
 
 ## 主要配置
 
