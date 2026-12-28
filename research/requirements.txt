@@ -1,3 +1,0 @@
-# 只用于离线实验,不进运行环境,所以不在 requirements.lock 里。
-scikit-learn>=1.6,<2
-lightgbm>=4.5,<5
