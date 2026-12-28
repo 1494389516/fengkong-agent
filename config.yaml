@@ -25,3 +25,14 @@ case_token_budget: 500000     # 单案例累计,每次请求的完整输入(含�
 max_response_tokens: 2048     # 单次输出,含思考内容
 
 api_key: ""
+
+# 外部 MCP 服务(可选,默认不接)。写法和边界见 docs/configuration.md"接入外部 MCP 服务"。
+# mcp_servers:
+#   threat_intel:
+#     url: https://mcp.example.com/mcp
+#     token_env: THREAT_INTEL_TOKEN        # 从这个环境变量读 Bearer 令牌
+#     tools:
+#       ip_reputation:
+#         description: 查询 IP 的外部信誉分和类别
+#         send_identifiers: {ip: ip}       # 允许把真实 IP 发给它
+#         readable: [score, category]      # 模型能看到的返回字段

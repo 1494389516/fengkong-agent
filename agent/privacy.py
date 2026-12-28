@@ -144,6 +144,9 @@ class Tokenizer:
 
     def project_tool_result(self, name, obj):
         """Project through the closed, reviewed output contract for every tool."""
+        from . import mcp_tools
+        if mcp_tools.is_external(name):
+            return mcp_tools.project(self, name, obj)
         from .result_schemas import project
         return project(self, name, obj)
 

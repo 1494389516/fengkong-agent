@@ -163,7 +163,9 @@ def _readiness() -> Dict:
     add("degraded_status", "ok" if degraded == 0 else "degraded",
         "degraded_decisions=%d" % degraded)
     from . import schemas as _schemas
-    schema_chars = len(_json.dumps(_schemas(), ensure_ascii=False))
+    from ..mcp_tools import is_external
+    schema_chars = len(_json.dumps([t for t in _schemas() if not is_external(t["function"]["name"])],
+                                   ensure_ascii=False))
     system_chars = len((ROOT / "agent" / "prompts" / "system.md")
                        .read_text(encoding="utf-8"))
     # 运行时结构预算:工具 schema 与 system prompt 的字符数上限。

@@ -391,6 +391,9 @@ _DENIAL = re.compile(r"(?:policy deny: )?(?:execute blocked: 用户未明确要�
 
 
 def _is_denial(text):
+    from .governance import EXTERNAL_PROPOSAL_DENIED
+    if text == "policy deny: " + EXTERNAL_PROPOSAL_DENIED:
+        return True
     match = _DENIAL.fullmatch(text)
     return bool(match) and any(name in _TOOLS for name in match.groups())
 

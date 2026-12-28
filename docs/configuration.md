@@ -82,6 +82,44 @@ Agent 的 token 预算可在 `config.yaml` 调整，按 `reset()` 划分案例�
 
 `/history` 和 `account_profile` 只返回结构化结论与人工复核结果，不返回模型报告和复核备注。生产环境的 Agent 身份需要 `cases.read` 权限，没有该权限时不提供历史。自动调查任务只使用自己固定的历史，看不到之后的新结果。
 
+## 接入外部 MCP 服务
+
+命令行 Agent 可以调用外部 MCP 服务查询 IP 信誉、威胁情报、工单等，支持远程 HTTP（Streamable HTTP）和本地命令行（stdio）。默认不接。在线判定和自动调查任务不使用外部服务。
+
+先在 `config.yaml` 只写连接方式，查看服务提供的工具和参数：
+
+```yaml
+mcp_servers:
+  threat_intel:
+    url: https://mcp.example.com/mcp     # 公网地址必须用 https
+    token_env: THREAT_INTEL_TOKEN        # 可选，从这个环境变量读 Bearer 令牌
+  tickets:
+    command: python                      # 本地命令行方式
+    args: [/opt/mcp/tickets.py]
+    env: [TICKETS_TOKEN]                 # 可选，传给子进程的环境变量名；其余变量（如模型 key）不会传
+    timeout: 15                          # 可选，单次查询等待秒数，含连接时间
+```
+
+```bash
+python -m agent.mcp_tools                # 需要 DEEPSEEK_API_KEY，不会调用模型
+```
+
+再逐个列出要用的工具，重启 Agent 生效：
+
+```yaml
+    tools:
+      ip_reputation:
+        description: 查询 IP 的外部信誉分和类别   # 必填，给模型看；服务端自带的说明不采用
+        send_identifiers: {ip: ip}               # 可选，参数名: 标识类型（uid/device_id/ip/email/phone）
+        readable: [score, category]              # 可选，模型能看到的返回字段；纯文本结果的字段名是 text
+```
+
+- **只接只读工具：** 是否只读由配置人确认；服务声明会修改数据的工具拒绝接入。
+- **标识默认不外传：** 参数里有账号、设备号、IP、邮箱、手机号或脱敏占位符时不发送，除非 `send_identifiers` 放行了该参数的这一类标识。人名等没有固定格式的内容识别不出来，不要接入要求填写这类内容的工具。
+- **返回内容默认不给模型：** 脱敏开启时，模型只能看到 `readable` 里的字段，其中的标识仍会脱敏。`readable` 填的是对象时，它下面的字段都会放行。
+- **不可信：** 外部结果标为不可信。读过外部结果的那一轮不能提交提案，用户看过回答后可以另发消息要求提交。
+- **故障：** 超时、断线或报错时告诉模型没有查到，不自动重试，其他工具不受影响。启动时连不上的服务会跳过并提示原因，修好后需重启 Agent。
+
 ## 接入自建模型（千问 32B / vLLM）
 
 自建模型只用于 Agent Plane 的调查和解释，不参与在线判定。推理服务需要提供 OpenAI 兼容接口，并返回标准的 `tool_calls`。

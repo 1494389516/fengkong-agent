@@ -210,7 +210,11 @@ def dispatch(name: str, arguments: Dict[str, Any], *, projection: bool = True) -
         governance.record_result(name, arguments, result)
         if not projection:
             return result
-        if name in ('get_event_evidence', 'search_risk_knowledge'):
+        from .. import mcp_tools
+        if mcp_tools.is_external(name):
+            result = mcp_tools.view(result)
+            ask_state.note_external_result()
+        elif name in ('get_event_evidence', 'search_risk_knowledge'):
             from ..tool_contracts import evidence_view
             result = evidence_view(result)
         else:

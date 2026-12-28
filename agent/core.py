@@ -1046,8 +1046,13 @@ class Agent:
                     continue
                 args_str = tc.function.arguments or "{}"
                 if self._privacy:  # ⑦ LLM 传来的 token 参数反解成真值再执行
-                    args_str = self._tok.detokenize(args_str)
-                args = json.loads(args_str)
+                    from . import mcp_tools
+                    if mcp_tools.is_external(name):
+                        args = mcp_tools.restore_arguments(name, json.loads(args_str), self._tok)
+                    else:
+                        args = json.loads(self._tok.detokenize(args_str))
+                else:
+                    args = json.loads(args_str)
                 if on_tool:
                     on_tool(name, args)
                 _tool_t0 = time.monotonic()
