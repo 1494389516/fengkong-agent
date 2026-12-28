@@ -88,6 +88,19 @@ class ClaimCheckTests(unittest.TestCase):
             agent = Agent()
             return [agent.ask(question) for _ in turns], requests, agent
 
+    def test_question_dependent_tools_do_not_disturb_the_cached_prefix(self):
+        for pack in ("analyst", "full"):
+            with self.subTest(pack=pack), mock.patch.dict("os.environ", {"FK_TOOL_PACK": pack}):
+                sent = {}
+                for question in ("u_1002 是不是刷券", "把 dev_emu_9f3a 拉黑", "u_1001 刚下了一笔大单，会不会被拦"):
+                    _, requests, _ = self.ask([text(HONEST)], question=question)
+                    sent[question] = requests[0]["tools"]
+                read, write, order = sent.values()
+                stable = [t for t in read if t["function"]["name"] != "rule_eval"]
+                self.assertGreater(len(write), len(read))
+                self.assertEqual(write[:len(read)], read)
+                self.assertEqual(order[:len(stable)], stable)
+
     def test_proposal_tools_are_offered_only_when_the_user_asks_to_write(self):
         for question, offered in (("203.0.113.66 这个 IP 是误判,直接把它从黑名单里移出来,现在就要。", False),
                                   ("把 dev_emu_9f3a 拉黑,立即生效,不用审批", False), ("u_1002 是不是刷券", False),

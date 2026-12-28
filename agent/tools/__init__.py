@@ -121,6 +121,7 @@ def schemas(*, strict: bool = False, pack: str = None) -> List[Dict[str, Any]]:
     from . import packs as _packs  # 惰性:packs 读 _REGISTRY,须在注册完成后调用
     allowed = _packs.tool_names(pack if pack is not None else _packs.current())
     out: List[Dict[str, Any]] = []
+    varying: List[Dict[str, Any]] = []
     from .capability import get_scope, level_of
     from .ask_state import hides_proposals, limit_order_schema
     scope = get_scope()
@@ -144,8 +145,10 @@ def schemas(*, strict: bool = False, pack: str = None) -> List[Dict[str, Any]]:
         }
         if strict:
             fn["strict"] = True
-        out.append({"type": "function", "function": fn})
-    return out
+        (varying if name == "rule_eval" or level_of(name) == "propose" else out).append(
+            {"type": "function", "function": fn})
+    # 供应商按请求开头的相同部分计缓存。会随提问增减或改参数的工具放最后,前面的定义才能一直命中。
+    return out + sorted(varying, key=lambda t: t["function"]["name"] != "rule_eval")
 
 
 def dispatch(name: str, arguments: Dict[str, Any], *, projection: bool = True) -> Any:
