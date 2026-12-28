@@ -247,9 +247,86 @@ class ModelOutputRecoveryTests(unittest.TestCase):
 
     def test_restored_accounts_are_bounded(self):
         old = "\n".join("u_%d " % i + "据" * 200 for i in range(40))
-        result = Agent._restore_dropped("新摘要", old, [])
+        result, missing, _ = Agent._restore_dropped("新摘要", old, [])
         self.assertLessEqual(len(result), core.SUMMARY_MAX_CHARS)
         self.assertIn("u_0 ", result)
+        self.assertEqual(missing[-1], "u_39")  # 补不下的也要说明,不能悄悄丢
+        self.assertEqual(len(missing), 40 - result.count(core.SUMMARY_RESTORED_PREFIX))
+
+    @staticmethod
+    def queried(*uids):
+        return [{"role": "user", "content": "查 " + " ".join(uids)}] + [
+            {"role": "assistant", "content": None, "tool_calls": [
+                {"id": "c", "type": "function", "function": {"name": "t", "arguments": '{"uid": "%s"}' % uid}}]}
+            for uid in uids]
+
+    def test_queried_accounts_missing_from_the_summary_are_listed(self):
+        for summary, expected in (
+                ("案例:查 u_1 u_10\n账号:\nu_10 拒绝", ["u_1"]),
+                ("**案例**:\n- 查 u_1 u_10\n\n**账号**:\nu_10 拒绝", ["u_1"]),
+                ("案例:GD-1 账号:u_1 通过;u_10 拒绝", []),
+                ("案例:无\nu_1 通过\nu_10 拒绝", []),
+                ("u_1 通过\n【结论未保留】u_10", ["u_10"])):
+            with self.subTest(summary=summary):
+                result, missing, _ = Agent._restore_dropped(summary, "", self.queried("u_1", "u_10"))
+                self.assertEqual(missing, expected)
+                self.assertEqual(result.count(core.SUMMARY_MISSING_PREFIX), bool(expected))
+
+    def test_missing_accounts_are_tracked_until_they_have_a_conclusion(self):
+        first, _, _ = Agent._restore_dropped("账号:无", "", self.queried("u_1", "u_2"))
+        second, missing, _ = Agent._restore_dropped("账号:u_3 通过", first, self.queried("u_3"))
+        self.assertEqual(sorted(missing), ["u_1", "u_2"])
+        third, missing, _ = Agent._restore_dropped("账号:u_1 拒绝", second, self.queried("u_1"))
+        self.assertEqual(missing, ["u_2"])
+        self.assertIn("【补回的账号】账号:u_3 通过", third)
+        self.assertEqual(third.count(core.SUMMARY_MISSING_PREFIX), 1)
+
+    def test_missing_account_list_is_bounded(self):
+        uids = ["UID_%016x" % i for i in range(60)]
+        result, missing, _ = Agent._restore_dropped("摘要", "", self.queried(*uids))
+        self.assertEqual(len(missing), 60)
+        self.assertLessEqual(len(result.splitlines()[-1]), core.SUMMARY_MISSING_CHARS)
+        listed = result.splitlines()[-1].count("UID_")
+        self.assertIn("另有 %d 个没列出" % (60 - listed), result)
+        self.assertIn(uids[-1], result.splitlines()[-1])
+        again, missing, unlisted = Agent._restore_dropped("摘要", result, self.queried("u_1"))
+        self.assertEqual(len(missing) + unlisted, 61)
+        self.assertIn("个没列出", again)
+
+    def test_short_missing_line_does_not_push_out_old_conclusions(self):
+        old = "\n".join("u_%d " % i + "据" * 190 for i in range(10, 18))
+        result, missing, _ = Agent._restore_dropped("摘要", old, self.queried("u_1"))
+        self.assertEqual(missing, ["u_1"])
+        self.assertEqual(result.count(core.SUMMARY_RESTORED_PREFIX), 8)
+        self.assertLessEqual(len(result) - len(result.splitlines()[0]) - 1, core.SUMMARY_MAX_CHARS)
+
+    def test_one_line_summary_keeps_its_conclusions_when_restored(self):
+        result, missing, _ = Agent._restore_dropped("账号:无", "案例:GD-1 账号:u_1 通过", self.queried("u_1"))
+        self.assertEqual(missing, [])
+        self.assertIn("u_1 通过", result)
+
+    def test_restored_requirements_do_not_count_as_conclusions(self):
+        summary = "案例:\n- 重点看 u_1\n账号:\nu_5 通过"
+        for _ in range(4):
+            summary, missing, _ = Agent._restore_dropped("账号:无", summary, self.queried("u_1"))
+            self.assertEqual(missing, ["u_1"])
+            self.assertIn("【补回的账号】案例:- 重点看 u_1", summary)
+            self.assertIn("【补回的账号】u_5 通过", summary)
+
+    def test_user_is_told_which_accounts_lost_their_conclusion(self):
+        agent = self.ask(text("好"))[3]
+        agent._privacy, agent._tok = True, core.Tokenizer()
+        alias = agent._tok.tokenize_data("u_1001", "uid")
+        self.assertNotEqual(alias, "u_1001")
+        agent.messages[1:] = self.queried(alias) + [{"role": "user", "content": "继续"}]
+        agent.client.chat.completions.create = lambda **_: SimpleNamespace(
+            choices=[SimpleNamespace(message=text("账号:无"))],
+            usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5, total_tokens=15))
+        notices = []
+        self.assertTrue(agent._checkpoint_now(notices.append))
+        self.assertIn("u_1001", notices[0])
+        self.assertIn(alias, agent.messages[1]["content"])
+        self.assertNotIn("u_1001", agent.messages[1]["content"])
 
     def test_second_summary_fills_the_input_cap_with_partial_dialogue(self):
         agent = self.ask(text("好"))[3]
