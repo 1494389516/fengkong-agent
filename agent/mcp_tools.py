@@ -371,6 +371,7 @@ def project(tokenizer, value):
 
 def connect(cfg):
     """按配置注册外部工具,返回给操作人员看的提示。单个服务出错只跳过它。"""
+    disconnect()
     servers = cfg.get("mcp_servers") or {}
     if not isinstance(servers, dict):
         return ["mcp_servers 应为键值对,外部服务都没有接入"]
@@ -413,9 +414,9 @@ def _register(server_name, server, tool_name, spec, offered):
     if any(word in name.lower() for word in capability._ADMIN_HINT):
         raise McpConfigError("名字含 approve、deny 或 admin,会被权限检查拒绝")
     tools.ensure_loaded()
-    if name in tools._REGISTRY and name not in _TOOLS:
-        raise McpConfigError("和已有工具重名")
-    if name not in _TOOLS and len(_TOOLS) >= MAX_TOOLS:
+    if name in tools._REGISTRY:
+        raise McpConfigError("合成的工具名 %s 和已有工具重名,请改服务名" % name)
+    if len(_TOOLS) >= MAX_TOOLS:
         raise McpConfigError("外部工具最多 %d 个" % MAX_TOOLS)
     schema = _clean_schema(offered.input_schema)
     if schema["type"] != "object":

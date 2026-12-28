@@ -167,6 +167,14 @@ class McpToolsTest(unittest.TestCase):
             self.assertEqual(mcp_tools.main([]), 0)
         self.assertTrue(output.getvalue().replace("\n", "").isprintable())
 
+    def test_colliding_names_are_refused(self):
+        offered = SimpleNamespace(annotations=None, input_schema={"type": "object", "properties": {}})
+        with mock.patch.object(mcp_tools, "_run", return_value={"b_c": offered, "c": offered}):
+            notes = mcp_tools.connect({"mcp_servers": {"a": self.stdio({"b_c": spec()}), "a_b": self.stdio({"c": spec()})}})
+        self.assertEqual(notes[0], "已接入外部服务 a:b_c")
+        self.assertIn("重名", notes[1])
+        self.assertEqual(len(notes), 2)
+
     def test_writing_unknown_and_admin_tools_are_refused(self):
         notes = "\n".join(self.connect({"block_ip": spec(), "missing": spec(), "approve_case": spec()}))
         self.assertIn("只能接只读工具", notes)
