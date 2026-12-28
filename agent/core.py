@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from . import tools
+from .cache_diag import CacheDiagnostics
 from .privacy import Tokenizer, privacy_enabled
 from .submission_claims import claims_submission, note_not_submitted, submitted_ids
 
@@ -252,6 +253,11 @@ class Agent:
         s = self.session_usage
         denom = s["cache_hit"] + s["cache_miss"]
         return (s["cache_hit"] / denom) if denom else 0.0
+
+    def _explain_cache(self, request: Dict, history_length: int, usage: Dict[str, int]) -> Optional[str]:
+        if getattr(self, "_cache_diag", None) is None:
+            self._cache_diag = CacheDiagnostics(SUMMARY_PREFIX, _PLACEHOLDERS)
+        return self._cache_diag.explain(getattr(self, "_case_id", None), request, history_length, usage)
 
     def _accumulate(self, u: Dict[str, int]) -> None:
         for k in ("prompt", "completion", "total", "cache_hit", "cache_miss"):
@@ -572,7 +578,7 @@ class Agent:
     def _log_ask(self, question: str, answer: str, ask_usage: Dict[str, int],
                  tools_used: List[str], compacted: bool,
                  latency: Dict[str, Any], tool_times: List[tuple],
-                 budget_error: str = "") -> None:
+                 budget_error: str = "", cache_breaks: Sequence[Dict] = ()) -> None:
         """落一行运行日志(仅 FK_AGENT_RUN_LOG=1 时)。日志失败绝不能掀翻对话。
         latency: {total_ms, llm_ms, tool_ms};tool_times: [(工具名, 毫秒)]。"""
         if not self._run_log_enabled:
@@ -596,6 +602,7 @@ class Agent:
                 "tool_latency_ms": [[n, round(t, 1)] for n, t in tool_times],
                 "budget_compacted": compacted,
                 "budget_error": budget_error,
+                "cache_breaks": list(cache_breaks),
             }
             from .tools.datasource import output_dir
             from .tools.capability import get_scope
@@ -625,7 +632,7 @@ class Agent:
         """发送一轮用户输入,返回最终文本回答。
 
         on_tool(name, args)  —— CLI 实时展示工具调用。
-        on_usage(usage_dict) —— ① 每次 API 响应后实时回调本轮 token 用量。
+        on_usage(usage_dict) —— ① 每次 API 响应后实时回调本轮 token 用量,cache_reason 是缓存没能沿用的原因。
         on_notice(text)      —— ⑥ 兜底等内部动作的提示,CLI 可打印告知用户。
         """
         # propose 硬门看的是用户原话,必须在进 LLM / 脱敏之前挂上。
@@ -686,6 +693,7 @@ class Agent:
         ask_usage: Dict[str, int] = {"prompt": 0, "completion": 0,
                                      "cache_hit": 0, "cache_miss": 0,
                                      "api_calls": 0}
+        cache_breaks: List[Dict] = []
         tools_used: List[str] = []
         tool_times: List[tuple] = []
         latency = {"total_ms": 0.0, "llm_ms": 0.0, "tool_ms": 0.0}
@@ -742,6 +750,7 @@ class Agent:
             if ledger:
                 ledger.reserve(node, 'generator', prompt_bound + extra['max_tokens'], task['snapshot']['budget']['max_tokens'])
             saved = ledger.begin(node, 'llm', request) if ledger else None
+            cache_reason = None
             if saved is None:
                 try:
                     resp = self.client.chat.completions.create(**request)
@@ -751,6 +760,7 @@ class Agent:
                         raise AmbiguousExternalCall('generator response unavailable after request start') from exc
                     raise
                 usage = _extract_usage(resp)
+                cache_reason = self._explain_cache(request, len(self.messages), usage)
                 choice = resp.choices[0]
                 message = choice.message
                 finish = getattr(choice, "finish_reason", None)
@@ -788,8 +798,11 @@ class Agent:
             for k in ("prompt", "completion", "cache_hit", "cache_miss"):
                 ask_usage[k] += usage[k]
             ask_usage["api_calls"] += 1
+            if cache_reason:
+                cache_breaks.append({"call": ask_usage["api_calls"], "reason": cache_reason,
+                                     "cache_hit": usage["cache_hit"], "cache_miss": usage["cache_miss"]})
             if on_usage:
-                on_usage(usage)
+                on_usage({**usage, "cache_reason": cache_reason})
             if not msg.tool_calls:
                 can_retry = not repaired and not last_call and round_index + 1 < rounds
                 finish = saved.get("finish_reason")
@@ -848,7 +861,7 @@ class Agent:
                 answer = msg.content or ""
                 latency["total_ms"] = (time.monotonic() - _t0) * 1000
                 self._log_ask(user_input, answer, ask_usage, tools_used,
-                              compacted_this_ask, latency, tool_times)
+                              compacted_this_ask, latency, tool_times, cache_breaks=cache_breaks)
                 return self._tok.detokenize(answer) if self._privacy else answer
             # assistant 消息(含 tool_calls)必须原样入历史,否则下一轮 API 会拒绝 tool 消息。
             # 例外:参数不是 JSON 对象时换成 {},部分推理服务渲染历史时会解析它,坏 JSON 会让后续请求全部失败。
@@ -913,5 +926,5 @@ class Agent:
         answer = "[单轮工具调用已达上限 %d 次,强制停止]" % rounds
         latency["total_ms"] = (time.monotonic() - _t0) * 1000
         self._log_ask(user_input, answer, ask_usage, tools_used,
-                      compacted_this_ask, latency, tool_times)
+                      compacted_this_ask, latency, tool_times, cache_breaks=cache_breaks)
         return answer

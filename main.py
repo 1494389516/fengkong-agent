@@ -34,8 +34,10 @@ from agent.tools.datasource import data_dir
 
 def _fmt_round_usage(u):
     """① 单轮用量:突出 DeepSeek 缓存命中/未命中(命中计费远低于未命中)。"""
-    return "  [tokens] 本轮 prompt=%d(缓存命中 %d / 未命中 %d)· completion=%d" % (
+    line = "  [tokens] 本轮 prompt=%d(缓存命中 %d / 未命中 %d)· completion=%d" % (
         u["prompt"], u["cache_hit"], u["cache_miss"], u["completion"])
+    reason = u.get("cache_reason")
+    return line + "\n  [缓存] 未沿用上次缓存:" + reason if reason else line
 
 
 def _fmt_session_usage(agent):

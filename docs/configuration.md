@@ -16,7 +16,7 @@
 | `FK_EVENT_MAX_FUTURE_SECONDS` | 在线事件允许的最大时钟超前，默认 30 秒 |
 | `FK_IDEMP_TTL_SECONDS` | 在线决策幂等记录保留时间，默认 7 天 |
 | `FK_IDEMP_MAX_RECORDS` | 幂等表最大记录数，默认 10000 |
-| `FK_AGENT_RUN_LOG=1` | 记录 Agent 运行指标 |
+| `FK_AGENT_RUN_LOG=1` | 记录 Agent 运行指标，`cache_breaks` 列出每次没能沿用模型缓存的原因 |
 | `FK_SESSION_TTL_DAYS` | `/save` 保存的对话在最后一次更新后保留的天数，默认 7，范围 1 到 90 |
 | `FK_ENGINE_DRYRUN_URL` | 配置外部决策引擎试算接口 |
 | `FK_ENGINE_DRYRUN_TIMEOUT` | 设置决策引擎调用超时 |
