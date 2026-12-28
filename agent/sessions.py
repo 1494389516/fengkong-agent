@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
 """命令行对话的保存与恢复。
 
-只保存脱敏后的对话,不保存系统提示和工具证据摘要。恢复时要把 token 还原成真实
-标识符,所以文件里带有这段对话用到的对照表:它和审计日志同级机密,仅本人可读,
-到期自动删除。
+只保存脱敏后的对话和生成 token 的盐,不保存真实标识符、系统提示和工具证据摘要。
+恢复时用盐对本地数据集里的账号、设备和 IP 重新计算 token,匹配上的才能还原;其余
+保持 token 形态,用户再次提到时会得到同一个 token。拿到盐的人能逐个试出格式简单的
+账号,所以文件仍仅本人可读,到期自动删除。
 """
 import json
 import os
@@ -14,7 +15,7 @@ import uuid
 from .core import scope_identity
 from .privacy import _TOKEN_RE, Tokenizer
 from .tools import packs
-from .tools.datasource import agent_state_dir, atomic_write_json, file_sig
+from .tools.datasource import agent_state_dir, atomic_write_json, file_sig, load_accounts, load_events
 from .versioning import snapshot as version_snapshot
 
 VERSION = 1
@@ -105,9 +106,7 @@ class SavedSession:
             # 证据摘要不落盘:依赖它授权的操作,恢复后须重新取证。信任标记必须保留。
             "trajectory": {key: agent._trajectory[key] for key in ("run_id", "trust", "tools")},
         }
-        used = set(_TOKEN_RE.findall(json.dumps(body, ensure_ascii=False)))
         body["salt"] = agent._tok._salt
-        body["identifiers"] = {token: value for token, value in agent._tok._rev.items() if token in used}
         _directory().mkdir(mode=0o700, parents=True, exist_ok=True)
         atomic_write_json(path, body)
         self._signature = file_sig(path)
@@ -116,22 +115,37 @@ class SavedSession:
 def available(scope):
     """本人在当前数据集里可恢复的会话,最近的在前。"""
     purge()
-    found = []
+    found, identifiers = [], None
     for path in _directory().glob("*.json"):
         try:
             body, _ = _read(path.stem, scope)
         except ValueError:
             continue
         question = next((m["content"] for m in body["messages"] if m["role"] == "user"), "")
-        text = _tokenizer(body).detokenize(question)
+        identifiers = _local_identifiers() if identifiers is None else identifiers
+        text = _tokenizer(body, identifiers).detokenize(question)
         found.append({"id": path.stem, "saved_at": body["saved_at"],
                       "question": text if len(text) <= 40 else text[:40] + "…"})
     return sorted(found, key=lambda item: item["saved_at"], reverse=True)
 
 
-def _tokenizer(body):
+def _local_identifiers():
+    accounts = load_accounts()
+    found = {("UID", uid) for uid in accounts}
+    for row in (*accounts.values(), *load_events()):
+        for prefix, keys in (("UID", ("uid",)), ("DEV", ("device_id", "register_device")),
+                             ("IP", ("ip", "register_ip"))):
+            found.update((prefix, str(row[key])) for key in keys if row.get(key))
+    return found
+
+
+def _tokenizer(body, identifiers):
+    used = set(_TOKEN_RE.findall(json.dumps([body["messages"], body["trimmed"]], ensure_ascii=False)))
+    known = Tokenizer(salt=body["salt"])
+    for prefix, value in sorted(identifiers):
+        known._token(prefix, value)
     tokenizer = Tokenizer(salt=body["salt"])
-    tokenizer._rev = dict(body["identifiers"])
+    tokenizer._rev = {token: value for token, value in known._rev.items() if token in used}
     tokenizer._fwd = {value: token for token, value in tokenizer._rev.items()}
     return tokenizer
 
@@ -145,6 +159,7 @@ def resume(agent, scope, session_id):
     if not (set(body["levels"]) <= set(scope.levels)
             and set(body["capabilities"]) <= set(scope.capabilities)):
         raise PermissionError("当前权限小于保存时的权限,不能恢复")
+    tokenizer = _tokenizer(body, _local_identifiers())
     pack = packs.normalize(body["state"]["tool_pack"])
     agent.reset()
     agent.messages += body["messages"]
@@ -154,7 +169,7 @@ def resume(agent, scope, session_id):
     agent.tool_pack = pack
     agent._versions = version_snapshot(agent._limits())
     agent._trajectory = body["trajectory"]
-    agent._tok = _tokenizer(body)
+    agent._tok = tokenizer
     agent._scope_identity = scope_identity(scope)
     return SavedSession(session_id, agent._case_id, signature)
 

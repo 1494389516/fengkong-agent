@@ -231,7 +231,9 @@ class SavedSessionTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
         self.assertEqual(stat.S_IMODE(self.folder.stat().st_mode), 0o700)
         body = json.loads(path.read_text(encoding="utf-8"))
-        self.assertNotIn("u_1002", json.dumps([body["messages"], body["trimmed"]]))
+        real = [value for value in agent._tok._fwd if value in path.read_text(encoding="utf-8")]
+        self.assertGreater(len(agent._tok._fwd), 5)
+        self.assertEqual(real, [])
         self.assertEqual(set(body["trajectory"]), {"run_id", "trust", "tools"})
 
         other = Agent()
@@ -240,6 +242,8 @@ class SavedSessionTests(unittest.TestCase):
             resumed = sessions.resume(other, later, session.id)
             self.assertEqual(other.messages[1:], agent.messages[1:])
             self.assertEqual(other._trajectory["trust"], ["server_evidence"])
+            for value in ("u_1002", "dev_farm_x7"):
+                self.assertEqual(other._tok.detokenize(agent._tok._fwd[value]), value)
             self.assertEqual((other._case_tokens, other._effective_pack()),
                              (agent._case_tokens, agent._effective_pack()))
             other.ask("u_1002 的结论是什么", scope=later)
@@ -250,6 +254,18 @@ class SavedSessionTests(unittest.TestCase):
             resumed.save(other, later)
             with self.assertRaisesRegex(ValueError, "没有覆盖"):
                 session.save(agent, self.scope)
+
+    def test_account_missing_from_local_data_stays_masked_until_mentioned(self):
+        agent = Agent()
+        agent.ask("看看 u_99999", scope=self.scope)
+        session = sessions.SavedSession.new(agent)
+        session.save(agent, self.scope)
+        self.assertNotIn("u_99999", (self.folder / (session.id + ".json")).read_text(encoding="utf-8"))
+        token, other = agent._tok._fwd["u_99999"], Agent()
+        sessions.resume(other, self.scope, session.id)
+        self.assertEqual(other._tok.detokenize(token), token)
+        other.ask("再看 u_99999", scope=self.scope)
+        self.assertEqual(other._tok.detokenize(token), "u_99999")
 
     def test_only_the_same_owner_with_enough_permission_can_resume(self):
         _, session = self.saved()
