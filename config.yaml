@@ -13,9 +13,10 @@ base_url: https://api.deepseek.com
 strict_mode: false
 
 # LLM 客户端加固(生产必配):单次请求超时(秒)与失败重试次数。
-# 超时/重试由 OpenAI SDK 处理;线上值班场景宁早失败重试,不要无限挂起。
+# 只重试断网、超时、限流(429)和服务端错误(5xx);余额不足、key 无效直接报错。
 timeout: 60
 max_retries: 3
+max_total_wait: 120   # 一次模型调用连同重试最多等多久(秒);小于 timeout 时按 timeout 算
 
 # token 上限(估算值)。模型上下文窗口至少要装下:
 #   context_token_budget + 工具定义(默认包约 12000,小工具包约 2000~5500) + max_response_tokens

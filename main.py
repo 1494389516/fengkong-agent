@@ -28,6 +28,7 @@ from contextlib import contextmanager
 from agent import sessions
 from agent.core import Agent
 from agent.investigation_memory import investigation_history
+from agent.llm import explain_model_error
 from agent.tools import actions, schemas
 from agent.tools.datasource import data_dir
 
@@ -301,11 +302,11 @@ def _session(scope):
                 user_input,
                 on_tool=lambda name, args: print("  [工具] %s(%s)" % (name, args)),
                 on_usage=lambda u: print(_fmt_round_usage(u)),
-                on_notice=lambda msg: print("  [上下文] %s" % msg),
+                on_notice=lambda msg: print("  [提示] %s" % msg),
                 scope=scope,
             )
         except Exception as exc:
-            print("\n  [错误] %s: %s" % (type(exc).__name__, exc))
+            print("\n  [错误] %s" % (explain_model_error(exc) or "%s: %s" % (type(exc).__name__, exc)))
             continue
         print("\n%s" % answer)
         if saved:

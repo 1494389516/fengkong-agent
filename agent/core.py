@@ -159,9 +159,10 @@ class Agent:
         self._ask_lock = threading.Lock()
         # 惰性导入:离线评估要单测 ⑤/⑥ 压缩逻辑(Agent.__new__ 构造),
         # 不能让"导入 core"就强依赖 openai 包
-        from .llm import agent_completion_options, load_config, make_client
+        from .llm import agent_completion_options, load_config, make_client, max_total_wait
         self.cfg = load_config()
         self.client = make_client(self.cfg)
+        self.max_model_wait = max_total_wait(self.cfg)
         self._completion_options = agent_completion_options(self.cfg)
         self.model = self.cfg.get("model", "deepseek-v4-flash")
         self.strict_mode = bool(self.cfg.get("strict_mode"))
@@ -402,14 +403,14 @@ class Agent:
         summary = None
         cached = self._cached_summary_request(cut, max_summary)
         if cached:
-            summary, called_tool = self._request_summary(cached["messages"], cached["tools"], max_summary)
+            summary, called_tool = self._request_summary(cached["messages"], cached["tools"], max_summary, on_notice)
             if summary is None and not called_tool:
                 return False
         if summary is None:
             summary_messages = self._sampled_summary_messages(body, cut, max_summary)
             if cached and not self._leaves_room_for_answer(summary_messages, [], cut, max_summary):
                 return False
-            summary = self._request_summary(summary_messages, [], max_summary)[0]
+            summary = self._request_summary(summary_messages, [], max_summary, on_notice)[0]
             if summary is None:
                 return False
         first = body[0].get("content") or ""
@@ -427,17 +428,22 @@ class Agent:
                 len(missing) + unlisted, self._tok.detokenize(shown) if getattr(self, "_privacy", False) else shown))
         return True
 
+    def _call_model(self, request: Dict, on_notice=None):
+        from .llm import call_model
+        return call_model(self.client, request, on_notice=on_notice,
+                          max_wait=getattr(self, "max_model_wait", 120.0))
+
     def _request_summary(self, messages: List[Dict], request_tools: List[Dict],
-                         max_summary: int) -> tuple:
+                         max_summary: int, on_notice=None) -> tuple:
         """返回 (摘要, 模型是否改为调用工具);摘要不完整时为 None,其中的工具调用从不执行。"""
         estimate, max_output = self._case_request_limit(messages, request_tools, max_summary)
-        resp = self.client.chat.completions.create(
+        resp = self._call_model(dict(
             model=self.model,
             messages=messages,
             max_tokens=max_output,
             **({"tools": request_tools} if request_tools else {}),
             **getattr(self, "_completion_options", {}),
-        )
+        ), on_notice)
         usage = _extract_usage(resp)
         self._accumulate(usage)
         self._charge_case(usage, estimate, max_output)
@@ -903,7 +909,7 @@ class Agent:
             cache_reason = None
             if saved is None:
                 try:
-                    resp = self.client.chat.completions.create(**request)
+                    resp = self._call_model(request, on_notice)
                 except Exception as exc:
                     if ledger:
                         from .run_ledger import AmbiguousExternalCall

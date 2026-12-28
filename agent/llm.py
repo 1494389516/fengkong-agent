@@ -4,13 +4,17 @@
 api_key 读取优先级:环境变量 DEEPSEEK_API_KEY > config.yaml 里的 api_key。
 建议只用环境变量,避免 key 落盘进 git。
 """
-import os
+import contextvars
 import ipaddress
+import os
+import random
+import threading
+import time
 from pathlib import Path
 from urllib.parse import urlparse
 
 import yaml
-from openai import OpenAI
+from openai import APIConnectionError, APIStatusError, APITimeoutError, OpenAI
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -76,3 +80,96 @@ def make_client(cfg):
         timeout=timeout,
         max_retries=max_retries,
     )
+
+
+class ModelWaitExceeded(TimeoutError):
+    """包含重试在内的总等待时间用完。"""
+
+
+def max_total_wait(cfg):
+    """一次模型调用(含重试)的总等待上限;至少容得下一次完整请求。"""
+    wait = float(cfg.get("max_total_wait", 120))
+    return max(wait if wait > 0 else 120.0, float(cfg.get("timeout", 60)))
+
+
+def _run_with_deadline(call, seconds):
+    # SDK 的超时只限制两次收到数据的间隔,服务端持续发保活空行时不会触发,所以在外层计时。
+    outcome = {}
+
+    def run():
+        try:
+            outcome["value"] = call()
+        except BaseException as exc:  # noqa: BLE001 交回调用线程抛出
+            outcome["error"] = exc
+
+    worker = threading.Thread(target=contextvars.copy_context().run, args=(run,), daemon=True)
+    worker.start()
+    worker.join(seconds)
+    if "error" in outcome:
+        raise outcome["error"]
+    if "value" not in outcome:
+        raise ModelWaitExceeded("模型在 %d 秒内没有返回" % round(seconds))
+    return outcome["value"]
+
+
+def _retry_after(exc):
+    try:
+        return max(0.0, float(exc.response.headers["retry-after"]))
+    except (AttributeError, KeyError, ValueError):
+        return 0.0
+
+
+def _transient(exc):
+    if isinstance(exc, APIStatusError):
+        return exc.status_code in (408, 409, 429) or exc.status_code >= 500
+    return isinstance(exc, APIConnectionError)
+
+
+def call_model(client, request, *, max_wait=120.0, on_notice=None):
+    """发送一次对话请求。临时故障按 client.max_retries 重试并提示,总等待不超过 max_wait 秒。"""
+    if not isinstance(client, OpenAI):
+        return client.chat.completions.create(**request)
+    retries = client.max_retries
+    single = client.with_options(max_retries=0)
+    deadline = time.monotonic() + max_wait
+    for attempt in range(retries + 1):
+        try:
+            return _run_with_deadline(
+                lambda: single.chat.completions.create(**request), max(0.0, deadline - time.monotonic()))
+        except (APIStatusError, APIConnectionError) as exc:
+            delay = max(_retry_after(exc), min(0.5 * 2 ** attempt, 8.0) * random.uniform(0.75, 1))
+            if attempt >= retries or not _transient(exc) or time.monotonic() + delay >= deadline:
+                raise
+            if on_notice:
+                on_notice("%s,%.1f 秒后重试(第 %d/%d 次)" % (
+                    _model_error_reason(exc)[0], delay, attempt + 1, retries))
+        time.sleep(delay)
+
+
+def _model_error_reason(exc):
+    """返回 (原因, 怎么办)。"""
+    if isinstance(exc, (ModelWaitExceeded, APITimeoutError)):
+        return "模型响应超时", "请稍后再问;经常超时可调大 config.yaml 的 timeout 和 max_total_wait"
+    if isinstance(exc, APIConnectionError):
+        return "连不上模型服务", "请检查网络和 config.yaml 的 base_url"
+    if not isinstance(exc, APIStatusError):
+        return None
+    code = exc.status_code
+    known = {
+        401: ("API key 无效", "请检查环境变量 DEEPSEEK_API_KEY"),
+        402: ("模型账户余额不足", "请充值后再问"),
+        403: ("当前 API key 没有权限", "请检查账户权限"),
+        404: ("模型或接口地址不存在", "请检查 config.yaml 的 model 和 base_url"),
+        429: ("请求太频繁,被模型服务限流", "请等一会儿再问"),
+    }
+    if code in known:
+        return known[code]
+    if code >= 500:
+        return "模型服务出错(HTTP %d)" % code, "请稍后再问"
+    return "模型服务拒绝了请求(HTTP %d)" % code, "详情:%s" % exc
+
+
+def explain_model_error(exc):
+    """把模型接口异常说成人能照着做的中文;不是模型接口异常时返回 None。"""
+    reason = _model_error_reason(exc)
+    return "%s。%s。" % reason if reason else None

@@ -40,7 +40,8 @@ def _validate(payload):
     for key in ('pending','ready','leased','dead_letters','max_attempts'):
         _count(bus[key])
     _number(bus['oldest_pending_age_seconds'])
-    if bus['pending']!=bus['ready']+bus['leased']:
+    # Heartbeats written before delayed retries lack this count.
+    if bus['pending']!=bus['ready']+bus['leased']+_count(bus.get('retrying',0)):
         raise ValueError('inconsistent bus counts')
     for key in ('pending','total','available','unavailable'):
         _count(projection[key])

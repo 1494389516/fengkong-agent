@@ -27,7 +27,9 @@ def step(context):
     try:
         check_model()
     except Exception as exc:
-        return {'event': 'model_unavailable', 'error': type(exc).__name__}
+        from .llm import explain_model_error
+        reason = explain_model_error(exc)
+        return {'event': 'model_unavailable', 'error': type(exc).__name__, **({'reason': reason} if reason else {})}
     try:
         result = run_task(task_id, context, current_only=True)
     except SupersededTask:

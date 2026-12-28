@@ -171,6 +171,14 @@ def lookup(tenant,app,device_id,generation,*,connection=None,max_age=MAX_FEATURE
     return None if result is not None and result.get("truncated") else result
 
 
+MAX_EVENT_ATTEMPTS=5
+
+
+def _retry_delay(attempts):
+    # 15s, 1min, 4min, 16min: outlast a short outage before dead-lettering.
+    return 15*4**(attempts-1)
+
+
 def consume_pending(*,limit=100):
     from .event_bus import event_bus
     from .lease_guard import keep_lease, LeaseLost
@@ -178,7 +186,7 @@ def consume_pending(*,limit=100):
     bus._validate_limit(limit)
     for _ in range(limit):
         # Claim just in time: waiting behind other events must not spend a lease.
-        batch=bus.claim("risk.evidence.accepted",limit=1,lease_seconds=30,max_attempts=5)
+        batch=bus.claim("risk.evidence.accepted",limit=1,lease_seconds=30,max_attempts=MAX_EVENT_ATTEMPTS)
         if not batch: break
         event=batch[0]
         try:
@@ -188,10 +196,11 @@ def consume_pending(*,limit=100):
                 raise LeaseLost("acknowledgement rejected")
             processed+=1
         except Exception as exc:
-            bus.fail(event.event_id,event.lease_token,type(exc).__name__,max_attempts=5)
+            bus.fail(event.event_id,event.lease_token,type(exc).__name__,
+                     max_attempts=MAX_EVENT_ATTEMPTS,retry_delay=_retry_delay(event.attempts))
             failed.append({"event_id":event.event_id,"error":type(exc).__name__,
                            "attempts":event.attempts})
-            # Do not burn all retries of the same failing event in one drain.
+            # A shared outage would fail every queued event; stop this drain.
             break
     refresh=refresh_dirty_devices(limit=limit)
     failed.extend(refresh["failed"])
