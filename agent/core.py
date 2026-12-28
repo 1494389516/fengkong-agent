@@ -27,7 +27,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from . import tools
 from .privacy import Tokenizer, privacy_enabled
-from .submission_claims import claims_submission, submitted_ids
+from .submission_claims import claims_submission, note_not_submitted, submitted_ids
 
 MAX_TOOL_ROUNDS = 8
 
@@ -71,6 +71,8 @@ _EMPTY_ANSWER_HINT = ("上一条回复没有正文,也没有工具调用。"
 _LAST_CALL_HINT = "token 预算只够这一次回复,不能再调用工具。请根据已有证据直接给出结论,没查到的部分写明缺口,不要猜测。"
 _FALSE_SUBMIT_HINT = ("核对记录:没有任何提案提交成功,但上一条回复说已提交或正在提交。用户点名要求提交、证据足够且有对应的提案工具,"
                       "就调用它;否则重写完整结论,写明尚未提交。")
+_NO_PROPOSAL_HINT = ("核对记录:没有任何提案提交成功,但上一条回复说已提交或正在提交。用户没有点名要求提交,本轮没有提案工具,不能提交。"
+                     "请重写完整结论,只给建议,每处都写明尚未提交,不要写已提交或 pending_confirmation。")
 _TRUNCATED_HINT = "上一条回复超出输出上限，未执行其中的工具调用。请缩短回复，给出完整结论或完整工具调用。"
 
 
@@ -817,8 +819,9 @@ class Agent:
                     msg.content = "[模型没有给出结论;思考内容可能用完了输出上限,可调大 max_response_tokens]"
                 # 调查任务只读且报告有固定格式,不在这里改写。
                 elif task is None and not submitted_now and claims_submission(msg.content):
+                    from .tools.ask_state import hides_proposals
                     retry = [{"role": "assistant", "content": msg.content},
-                             {"role": "user", "content": _FALSE_SUBMIT_HINT}]
+                             {"role": "user", "content": _NO_PROPOSAL_HINT if hides_proposals() else _FALSE_SUBMIT_HINT}]
                     if (not submitted_before and not claim_retried and not last_call
                             and round_index + 1 < rounds and self._can_resend(retry, request_tools)):
                         claim_retried = True
@@ -834,6 +837,8 @@ class Agent:
                     msg.content = checked_answer(
                         user_input, msg.content,
                         lambda key, value: self._tok.tokenize_data(value, key) if self._privacy else value)
+                    if not submitted_before:
+                        msg.content = note_not_submitted(msg.content, tools_used)
                 # ⑦ 历史里保持 token 形态(一致性),展示给人时反解
                 self.messages.append({"role": "assistant", "content": msg.content})
                 self._maybe_checkpoint()  # ⑤

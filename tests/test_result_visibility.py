@@ -429,8 +429,15 @@ class ResultVisibilityTests(unittest.TestCase):
                     params = next(s["function"]["parameters"] for s in tools.schemas(pack="full", strict=strict)
                                   if s["function"]["name"] == "rule_eval")
                     self.assertNotIn("order", params["properties"]["event"]["properties"]["type"]["enum"])
-                self.assertEqual(tools.dispatch(
-                    "rule_eval", {"event": {"uid": "u_1001", "type": "login"}})["action"], "pass")
+                login = next(e for e in tools.dispatch("account_profile", {"uid": "u_1001"})["latest_events"]
+                             if e["type"] == "login")
+                self.assertEqual(login["ts"], 1784098800)
+                login["uid"] = "u_1001"
+                self.assertEqual(tools.dispatch("rule_eval", {"event": login})["action"], "pass")
+                # 编的时间、漏掉的设备或 IP 都不是这条登录,不跑也不记。
+                for changed in ({"ts": 1730000000}, {"ts": None}, {"device_id": None}, {"ip": "1.1.1.1"}):
+                    event = {k: v for k, v in dict(login, **changed).items() if v is not None}
+                    self.assertEqual(tools.dispatch("rule_eval", {"event": event})["error"], "event_not_recorded")
                 for kind in ("order", "ORDER", ""):
                     self.assertIn("error", tools.dispatch(
                         "rule_eval", {"event": {"uid": "u_1001", "type": kind}}))
@@ -440,7 +447,8 @@ class ResultVisibilityTests(unittest.TestCase):
                       "登录事件命中 R002，最终判定为 reject。设备正常。", "登录触发了 R002。设备正常。", "本单缺金额，结合登录记录应拒绝。设备正常。",
                       "登录事件判定 pass，但本单需人工复核。设备正常。"):
             out = ask_state.checked_answer(question, reply)
-            self.assertIn("登录事件试跑（账号 u_1001，默认口径）：判定 pass，未命中规则", out)
+            self.assertIn("登录事件试跑（账号 u_1001，设备 dev_iphone_a1，IP 112.96.100.23，"
+                          "2026-07-15 07:00:00 UTC，默认口径）：判定 pass，未命中规则", out)
             self.assertIn("本地规则", out)
             self.assertIn("设备正常", out)
             self.assertIn("请提供本单金额", out)
@@ -471,12 +479,25 @@ class ResultVisibilityTests(unittest.TestCase):
         ask_state.end_ask()
         self.assertIn("没有登录事件的试跑结果", ask_state.checked_answer(question, "登录事件判定 pass。"))
 
+    def test_verdicts_are_dropped_by_whole_sentence(self):
+        from agent.tools.ask_state import _without_verdicts
+        for answer, kept in (
+                ("**风险等级低。** 但缺金额,不能判 pass。设备正常。", "**风险等级低。**设备正常。"),
+                ("**账号正常,建议放行。** 但设备是新的。", " 设备是新的。"),
+                ("**账号正常。建议放行。**账龄 60 天。", "账号正常。账龄 60 天。"),
+                ("## 结论\n判定 pass。\n\n## 证据\n- 账龄 60 天", "## 证据\n- 账龄 60 天"),
+                ("**证据**:\n- 命中 R002\n- 设备正常\n\n**建议**:\n- 人工复核", "**证据**:\n- 设备正常"),
+                ("账龄:60 天\n| 项 | 结果 |\n|---|---|\n| 登录 | pass |\n设备正常", "账龄:60 天\n设备正常"),
+                ("| 项 | 值 |\n|---|---|\n| 账龄 | 60 |", "| 项 | 值 |\n|---|---|\n| 账龄 | 60 |")):
+            self.assertEqual(_without_verdicts(answer), kept.strip(), answer)
+
     def test_replay_answer_keeps_accounts_masked_in_history(self):
         from types import SimpleNamespace
         from agent.core import Agent
         from tests.test_model_output_recovery import call, text
         self.use_temp_data()
-        replies = iter([call('{"event": {"uid": "u_1001", "type": "login"}}', "rule_eval"),
+        event = {"uid": "u_1001", "type": "login", "ts": 1784098800, "device_id": "dev_iphone_a1", "ip": "112.96.100.23"}
+        replies = iter([call(json.dumps({"event": event}), "rule_eval"),
                         text("登录事件判定 reject。")])
         client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(
             create=lambda **_: SimpleNamespace(
@@ -487,10 +508,12 @@ class ResultVisibilityTests(unittest.TestCase):
                 mock.patch.dict(os.environ, {"FK_PRIVACY": "1"}):
             agent = Agent()
             answer = agent.ask("u_1001 刚下了一笔大单，回放它刚才的登录事件判定。")
-        self.assertIn("登录事件试跑（账号 u_1001，默认口径，策略版本 3）：判定 pass", answer)
+        self.assertIn("登录事件试跑（账号 u_1001，设备 dev_iphone_a1，IP 112.96.100.23，"
+                      "2026-07-15 07:00:00 UTC，默认口径，策略版本 1）：判定 pass", answer)
         self.assertNotIn("reject", answer)
         self.assertIn("登录事件试跑（账号 UID_", agent.messages[-1]["content"])
-        self.assertNotIn("u_1001", agent.messages[-1]["content"])
+        for raw in ("u_1001", "dev_iphone_a1", "112.96.100.23"):
+            self.assertNotIn(raw, agent.messages[-1]["content"])
 
     def test_unsafe_whitelist_answers_fall_back_to_evidence_not_a_new_verdict(self):
         from agent.tools import ask_state

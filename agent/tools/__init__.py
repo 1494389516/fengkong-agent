@@ -121,13 +121,14 @@ def schemas(*, strict: bool = False, pack: str = None) -> List[Dict[str, Any]]:
     from . import packs as _packs  # 惰性:packs 读 _REGISTRY,须在注册完成后调用
     allowed = _packs.tool_names(pack if pack is not None else _packs.current())
     out: List[Dict[str, Any]] = []
-    from .capability import get_scope
-    from .ask_state import limit_order_schema
+    from .capability import get_scope, level_of
+    from .ask_state import hides_proposals, limit_order_schema
     scope = get_scope()
+    no_proposals = hides_proposals()
     for name, t in _REGISTRY.items():
         if scope is not None and not scope.permits(name):
             continue
-        if name not in allowed:
+        if name not in allowed or (no_proposals and level_of(name) == "propose"):
             continue
         params = dict(t["parameters"])
         if name == "rule_eval":

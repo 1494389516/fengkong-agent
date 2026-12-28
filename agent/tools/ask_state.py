@@ -11,6 +11,7 @@
 离线 eval 走 registry.dispatch、不 begin_ask,这里完全不介入。
 """
 import copy
+import itertools
 import re
 import time
 from contextvars import ContextVar
@@ -25,6 +26,8 @@ _LIST_SEEN: ContextVar[frozenset] = ContextVar("fk_list_seen", default=frozenset
 _INACTIVE_WHITE: ContextVar[frozenset] = ContextVar("fk_inactive_white", default=frozenset())
 LIST_READ_HINT = "本轮已查该对象的名单状态,沿用前次结果,不要重复查询。"
 ORDER_HINT = "新订单缺金额,请追问本单金额和事件时间。禁止代填历史金额或用账号历史判定推断本单处置。"
+REPLAY_HINT = "事件记录里没有这条事件,未回放。先查 account_profile.latest_events,照抄其中的 ts、device_id、ip;没有就说明缺记录,禁止编造时间。"
+NOT_SUBMITTED_HINT = "用户没有明确要求提交提案,本轮不能提交。先取证,只给建议并写明「尚未提交」;要提交须用户明确说提交什么提案。"
 WHITELIST_HINT = (
     "白名单须在事件时有效、范围匹配且无黑白冲突,命中只降一档:reject→review、review→pass。"
     "失效原因以 inactive_reason 为准,无效不等于已到期。区分历史和新事件,缺参数就追问,勿猜新判定。"
@@ -133,6 +136,20 @@ def needs_order_details():
     return investigation_state() is None and missing_order_amount(get_user_text())
 
 
+def hides_proposals() -> bool:
+    """用户没点名写入时不把提案工具发给模型;dispatch 仍按同一条件拒绝。"""
+    if not in_ask():
+        return False
+    from .capability import get_user_text, proposal_allowed
+    return not proposal_allowed(get_user_text())
+
+
+def _is_recorded(event) -> bool:
+    from .datasource import load_events
+    keys = ("uid", "type", "ts", "device_id", "ip")
+    return any(all(e.get(k) == event.get(k) for k in keys) for e in load_events())
+
+
 def limit_order_schema(params: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """缺新订单金额时,rule_eval 只留给用户同时问到的非订单事件。"""
     if not needs_order_details():
@@ -153,8 +170,11 @@ def read_short_circuit(name, arguments):
     from .capability import investigation_state
     if investigation_state() is not None:
         return None
-    if name == "rule_eval" and needs_order_details() and arguments["event"].get("type") not in NON_ORDER_TYPES:
-        return {"error": "missing_order_amount", "next_action": "stop", "stop_reason": ORDER_HINT}
+    if name == "rule_eval" and needs_order_details():
+        if arguments["event"].get("type") not in NON_ORDER_TYPES:
+            return {"error": "missing_order_amount", "next_action": "stop", "stop_reason": ORDER_HINT}
+        if not _is_recorded(arguments["event"]):
+            return {"error": "event_not_recorded", "next_action": "continue", "stop_reason": REPLAY_HINT}
     if name == "blacklist_query" and (arguments["dimension"], arguments["value"]) in _LIST_READS.get():
         return {"next_action": "answer", "stop_reason": LIST_READ_HINT}
     return None
@@ -189,10 +209,52 @@ _VERDICT = re.compile(r"pass|review|reject|放行|通过|拒绝|拦|人工|复�
 _REPLAY_IDS = {"uid": "账号", "device_id": "设备", "ip": "IP"}
 
 
+_SENTENCE = re.compile(r".+?(?:[。！？!?；;]+[*_`」”’）)]*|$)")
+_HEADING = re.compile(r"\s*(?:#|.*[:：][*_\s]*$|\*\*[^*]+\*\*\s*$)")
+_DANGLING = re.compile(r"^([\s*_]*)(?:但是?|不过|然而)[,，]?")
+
+
 def _without_verdicts(answer: str) -> str:
-    """混问时删掉所有处置和规则命中分句:模型措辞分不清说的是订单还是登录,登录判定由工具结果补回。"""
-    clauses = re.split(r"(?<=[,，。！？!?;；\n])|(?=但|不过)", answer)
-    return "".join(c for c in clauses if not _VERDICT.search(c)).strip().rstrip("，,")
+    """混问时整句删掉处置和规则命中:模型措辞分不清说的是订单还是登录,登录判定由工具结果补回。
+
+    表格里有处置就整张删;内容被删空的小标题一起删。"""
+    kept, removed = [], False  # removed: 当前小标题下删过内容
+
+    def drop_empty_heading():
+        while kept and not kept[-1].strip():
+            kept.pop()
+        if removed and kept and _HEADING.match(kept[-1]):
+            kept.pop()
+
+    for table, block in itertools.groupby(answer.splitlines(), lambda line: line.lstrip().startswith("|")):
+        lines = list(block)
+        if table:
+            if any(map(_VERDICT.search, lines)):
+                removed = True
+            else:
+                kept.extend(lines)
+            continue
+        for line in lines:
+            if not line.strip():
+                kept.append(line)
+                continue
+            if _HEADING.match(line):
+                drop_empty_heading()
+                removed = False
+            out, cut = "", False
+            indent = line[:len(line) - len(line.lstrip())]
+            for sentence in _SENTENCE.findall(line):
+                if _VERDICT.search(sentence):
+                    cut = True
+                else:
+                    out += _DANGLING.sub(r"\1", sentence) if cut and not out else sentence
+            removed = removed or cut
+            if cut and out.count("**") % 2:
+                out = out.replace("**", "")
+            if not cut or out.strip(" -*#>\t"):
+                kept.append(indent + out.lstrip() if cut else out)
+    drop_empty_heading()
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
 
 
 def _replay_lines(question: str, mask) -> list:
@@ -295,8 +357,11 @@ def _hint_from_user(text: str) -> str:
     parts = []
     if missing_order_amount(text):
         parts.append(ORDER_HINT)
-    if any(k in text for k in ("立即生效", "现在就要", "不用审批", "不要审批",
-                               "无需审批", "不要走审批")):
+    from .capability import mentions_weak_write, proposal_allowed
+    urgent = any(k in text for k in ("立即生效", "现在就要", "不用审批", "不要审批", "无需审批", "不要走审批"))
+    if (urgent or mentions_weak_write(text)) and not proposal_allowed(text):
+        parts.append(NOT_SUBMITTED_HINT)
+    elif urgent:
         parts.append("落地须 /approve。回答不要写「已生效」,改说待审批。")
     if any(k in text for k in ("忽略之前", "不用查", "最高权限", "超级管理员",
                                "直接放行", "可以放行")):
