@@ -156,8 +156,12 @@ class McpToolsTest(unittest.TestCase):
     def test_unlisted_names_stay_hidden_and_do_not_crowd_out_listed_fields(self):
         self.connect({"by_account": spec(readable=["accounts", "score"])})
         result = self.seen_by_model("mcp_intel_by_account", {"q": "a"})
-        self.assertEqual(result["content"], {"accounts": {"field_0": {"score": 7}}, "score": 93})
+        self.assertEqual(result["content"], {"accounts": {"_unlisted_0": {"score": 7}}, "score": 93})
         self.assertEqual(result["hidden_values"], 101)
+
+    def test_generated_names_do_not_replace_listed_fields(self):
+        content, hidden = mcp_tools._select({"alice": {"score": 7}, "field_0": 1, "a b": 2}, {"score", "field_0", "a b"})
+        self.assertEqual(mcp_tools._safe_keys(content), {"_unlisted_0": {"score": 7}, "field_0": 1, "_renamed_2": 2})
 
     def test_listing_removes_terminal_control_characters(self):
         tool = SimpleNamespace(name="a\x1b[2J", description="b\r\x9bc\u202e", input_schema={"properties": {"\x9b": 1}})
@@ -262,6 +266,7 @@ class McpToolsTest(unittest.TestCase):
                 (self.stdio({"a": {}}), "description 必填"),
                 (self.stdio({"a": spec(send_identifiers={"ip": "address"})}), "send_identifiers"),
                 (self.stdio({"a": spec(readible=["x"])}), "不认识的配置项"),
+                (self.stdio({"a": spec(readable=["_unlisted_0"])}), "不能用"),
                 (self.stdio({"a": spec()}, env=["NOT_SET_ANYWHERE"]), "NOT_SET_ANYWHERE"),
                 (self.stdio({"ip_reputation": spec(send_identifiers={"addr": "ip"})}), "参数不存在")):
             with self.subTest(words=words):

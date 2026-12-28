@@ -27,6 +27,7 @@ MAX_SCHEMA_CHARS = 4000
 MAX_RESULT_BYTES = 256 * 1024
 _NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _FIELD = re.compile(r"\w[\w.-]{0,63}")
+_GENERATED = ("_unlisted_", "_renamed_")  # 给隐藏或不合规的字段名编号用,不能和真实字段重名
 _KINDS = {"uid": "UID", "device_id": "DEV", "ip": "IP", "email": "EMAIL", "phone": "PHONE"}
 _SERVER_KEYS = {"url", "token_env", "command", "args", "env", "timeout", "tools"}
 _TOOL_KEYS = {"description", "send_identifiers", "readable"}
@@ -95,7 +96,8 @@ def _check_server(name, server):
         text = spec.get("description")
         if not isinstance(text, str) or not 0 < len(text.strip()) <= MAX_DESCRIPTION:
             raise McpConfigError("%s.description 必填,最多 %d 字" % (at, MAX_DESCRIPTION))
-        _strings(spec.get("readable", []), at + ".readable")
+        if any(v.startswith(_GENERATED) for v in _strings(spec.get("readable", []), at + ".readable")):
+            raise McpConfigError("%s.readable 不能用 %s 开头的名字" % (at, " 或 ".join(_GENERATED)))
         send = spec.get("send_identifiers", {})
         if not isinstance(send, dict) or any(kind not in _KINDS for kind in send.values()):
             raise McpConfigError("%s.send_identifiers 应为 参数名: 类型,类型可选 %s" % (at, "/".join(_KINDS)))
@@ -304,7 +306,7 @@ def _caller(server_name, server, tool_name, send):
 def _safe_keys(value):
     """服务端的字段名也可能夹带指令,不合规的换成编号。"""
     if isinstance(value, dict):
-        return {k if _FIELD.fullmatch(str(k)) else "field_%d" % i: _safe_keys(v)
+        return {k if _FIELD.fullmatch(str(k)) else "_renamed_%d" % i: _safe_keys(v)
                 for i, (k, v) in enumerate(value.items())}
     return [_safe_keys(v) for v in value] if isinstance(value, list) else value
 
@@ -322,7 +324,7 @@ def _select(value, readable):
             for i, (k, v) in enumerate(item.items()):
                 inner = walk(v, k in readable)
                 if inner is not None:
-                    out[k if k in readable else "field_%d" % i] = inner
+                    out[k if k in readable else "_unlisted_%d" % i] = inner
             return out or None
         if isinstance(item, list):
             return [x for x in (walk(v, shown) for v in item) if x is not None] or None
