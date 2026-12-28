@@ -33,7 +33,7 @@ from collections import Counter, defaultdict
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from . import tool
-from .datasource import load_events
+from .datasource import distinct_values, load_events
 
 # PSI 经验阈值(业界通行口径)
 PSI_WATCH = 0.1
@@ -270,8 +270,8 @@ def _bucket_account_features(evs: List[Dict]) -> List[Dict]:
         out.append({
             "uid": uid,  # risk 的逐桶风险趋势要联查标签;画像侧忽略此键
             "event_count": len(mine),
-            "distinct_ip": len({e["ip"] for e in mine}),
-            "distinct_device": len({e["device_id"] for e in mine}),
+            "distinct_ip": len(distinct_values(mine, "ip")),
+            "distinct_device": len(distinct_values(mine, "device_id")),
             "coupon_claims": sum(1 for e in mine if e["type"] == "coupon_claim"),
             "min_gap_seconds": min(gaps) if gaps else None,
             "order_amount_max": max(amounts) if amounts else None,
