@@ -159,6 +159,14 @@ class InvestigationMemoryTests(unittest.TestCase):
         self.assertNotIn("private reviewer note", output.getvalue() + str(profile))
         shown = Tokenizer().project_tool_result("account_profile", profile)["investigation_history"][0]
         self.assertEqual((shown["human_verdict"], shown["decision_action"]), ("benign", "reject"))
+        import dataclasses
+        from agent.tenancy import _current
+        token = _current.set(dataclasses.replace(self.worker, expires_at=time.time() - 1))
+        try:
+            with self.assertRaises(PermissionError):
+                investigation_memory.investigation_history(UID)
+        finally:
+            _current.reset(token)
         with data_context(self.outsider):
             self.assertIsNone(investigation_memory.investigation_history(UID))
             denied = dispatch("account_profile", {"uid": UID})

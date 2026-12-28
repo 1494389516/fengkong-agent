@@ -85,7 +85,10 @@ def investigation_history(uid, limit=3):
     if context is not None:
         if "cases.read" not in context.permissions:
             return None
+        context.require("cases.read")  # 权限还在但凭证过期时报错
         where, params = "c.tenant=? AND c.app=?", [context.tenant, context.app]
+    elif scope is not None and scope.expires_at <= time.time():
+        raise PermissionError("request scope expired")
     elif scope is not None and not os.environ.get("FK_AUTH_CONFIG"):
         where, params = "c.tenant=?", [scope.tenant]
     else:
