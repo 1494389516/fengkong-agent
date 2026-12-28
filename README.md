@@ -178,7 +178,7 @@ export FK_SERVE_TOKEN='replace-with-at-least-16-characters'
 python3 serve.py --port 8080
 ```
 
-使用 SQLite 且有并发请求时，建议在虚拟环境中安装 Rust 并发扩展（需要 Rust 工具链，Docker 镜像已内置）：
+使用 SQLite 且有并发请求时，建议在虚拟环境中安装 Rust 并发扩展（需要 Rust 1.83 或更新版本，Docker 镜像已内置）：
 
 ```bash
 pip install ./native
