@@ -16,7 +16,7 @@ from .core import scope_identity
 from .privacy import _TOKEN_RE, Tokenizer
 from .tenancy import current_context
 from .tools import packs
-from .tools.datasource import agent_state_dir, atomic_write_json, file_sig, load_accounts, load_events
+from .tools.datasource import agent_state_dir, atomic_write_json, file_lock, file_sig, load_accounts, load_events
 from .versioning import snapshot as version_snapshot
 
 VERSION = 1
@@ -37,6 +37,12 @@ def _directory():
     return agent_state_dir() / "agent_sessions"
 
 
+def _lock():
+    """检查版本与写入、删除必须在同一把锁内,否则两个终端会互相覆盖。"""
+    _directory().mkdir(mode=0o700, parents=True, exist_ok=True)
+    return file_lock(_directory() / ".sessions")
+
+
 def _path(session_id):
     if not _ID.fullmatch(session_id):
         raise ValueError("会话编号无效,/resume 查看可恢复的会话")
@@ -49,13 +55,11 @@ def purge():
     if not _directory().is_dir():
         return 0
     removed = 0
-    for path in _directory().iterdir():
-        try:
-            if path.stat().st_mtime < limit:
+    with _lock():
+        for path in _directory().iterdir():
+            if path.suffix != ".lock" and path.stat().st_mtime < limit:
                 path.unlink()
                 removed += 1
-        except FileNotFoundError:
-            pass  # 另一个终端刚删掉
     return removed
 
 
@@ -100,9 +104,6 @@ class SavedSession:
         if agent._case_id != self.case_id or len(agent.messages) < 2:
             raise ValueError("当前案例没有可保存的对话")
         purge()
-        path = _path(self.id)
-        if self._signature is not None and (not path.exists() or file_sig(path) != self._signature):
-            raise ValueError("会话已在别处更新或删除,没有覆盖;/save 可另存一份")
         body = {
             "version": VERSION, "owner": _owner(scope),
             "capabilities": sorted(scope.capabilities), "levels": sorted(scope.levels),
@@ -114,9 +115,12 @@ class SavedSession:
             "trajectory": {key: agent._trajectory[key] for key in ("run_id", "trust", "tools")},
         }
         body["salt"] = agent._tok._salt
-        _directory().mkdir(mode=0o700, parents=True, exist_ok=True)
-        atomic_write_json(path, body)
-        self._signature = file_sig(path)
+        path = _path(self.id)
+        with _lock():
+            if self._signature is not None and (not path.exists() or file_sig(path) != self._signature):
+                raise ValueError("会话已在别处更新或删除,没有覆盖;/save 可另存一份")
+            atomic_write_json(path, body)
+            self._signature = file_sig(path)
 
 
 def available(scope):
@@ -183,5 +187,6 @@ def resume(agent, scope, session_id):
 
 
 def forget(scope, session_id):
-    _read(session_id, scope)
-    _path(session_id).unlink(missing_ok=True)
+    with _lock():
+        _read(session_id, scope)
+        _path(session_id).unlink()

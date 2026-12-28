@@ -304,9 +304,25 @@ class SavedSessionTests(unittest.TestCase):
         second = sessions.SavedSession.new(agent)
         second.save(agent, self.scope)
         sessions.forget(self.scope, second.id)
-        self.assertEqual(list(self.folder.iterdir()), [])
+        self.assertEqual(list(self.folder.glob("*.json")), [])
         with self.assertRaises(ValueError):
             second.save(agent, self.scope)  # autosave must not bring it back
+
+    def test_two_terminals_saving_at_once_keep_exactly_one_branch(self):
+        from concurrent.futures import ThreadPoolExecutor
+        agent, session = self.saved()
+        others = [Agent() for _ in range(6)]
+        copies = [sessions.resume(other, self.scope, session.id) for other in others]
+
+        def save(pair):
+            try:
+                with request_scope(self.scope):
+                    pair[0].save(pair[1], self.scope)
+                return True
+            except ValueError:
+                return False
+        with ThreadPoolExecutor(6) as pool:
+            self.assertEqual(sum(pool.map(save, zip(copies, others))), 1)
 
     def test_saving_is_refused_without_masking(self):
         agent, session = self.saved()
@@ -323,7 +339,7 @@ class SavedSessionTests(unittest.TestCase):
     def test_cli_saves_autosaves_and_resumes(self):
         self.assertIn("没有可保存", self.cli("/save"))
         self.cli("工单 GD-9 查 u_1002", "/save", "期限是周四")
-        path, = self.folder.iterdir()
+        path, = self.folder.glob("*.json")
         self.assertIn("期限是周四", path.read_text(encoding="utf-8"))
         listing = self.cli("/resume")
         self.assertIn("工单 GD-9 查 u_1002", listing)
