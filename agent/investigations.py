@@ -430,7 +430,6 @@ def run_task(task_id, context, *, agent_factory=None, current_only=False):
             result['budget_ledger'] = ledger.usage()
             result['resource_ledger'] = ledger.resource_usage()
             result['cost_ledger'] = ledger.cost_usage()
-            result['completed_at'] = time.time()
             ledger.commit_result(result)
             return result
         except BaseException as exc:
