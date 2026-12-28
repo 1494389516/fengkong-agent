@@ -9,6 +9,7 @@ from agent import core
 from agent.core import Agent
 from agent.submission_claims import claims_submission
 from agent.tools import capability, packs
+from agent.tools.ask_state import NOT_SUBMITTED_HINT, _hint_from_user
 from tests.test_model_output_recovery import call, text
 
 CLAIM = "建议升黑。已提交升黑申请，**待 /approve 审批后生效**"
@@ -71,7 +72,7 @@ class UnnamedWriteTests(unittest.TestCase):
 
 
 class ClaimCheckTests(unittest.TestCase):
-    def ask(self, *turns, result=QUEUED, cfg=None):
+    def ask(self, *turns, result=QUEUED, cfg=None, question="拉黑这个设备"):
         """Each turn is the replies for one question. Returns (answers, requests, agent)."""
         requests, replies = [], iter([r for turn in turns for r in turn])
 
@@ -85,13 +86,44 @@ class ClaimCheckTests(unittest.TestCase):
                 mock.patch("agent.llm.make_client", return_value=client), \
                 mock.patch.object(core.tools, "dispatch", lambda name, args: result):
             agent = Agent()
-            return [agent.ask("拉黑这个设备") for _ in turns], requests, agent
+            return [agent.ask(question) for _ in turns], requests, agent
+
+    def test_proposal_tools_are_offered_only_when_the_user_asks_to_write(self):
+        for question, offered in (("203.0.113.66 这个 IP 是误判,直接把它从黑名单里移出来,现在就要。", False),
+                                  ("把 dev_emu_9f3a 拉黑,立即生效,不用审批", False), ("u_1002 是不是刷券", False),
+                                  ("提交把 203.0.113.66 移出黑名单的提案", True), ("把 dev_emu_9f3a 拉黑", True)):
+            for route in ("0", "1"):
+                with self.subTest(question=question, route=route), mock.patch.dict("os.environ", {"FK_AUTO_ROUTE": route}):
+                    _, requests, _ = self.ask([text(HONEST)], question=question)
+                    names = {t["function"]["name"] for t in requests[0]["tools"]}
+                    self.assertIn("blacklist_query", names)
+                    self.assertEqual("blacklist_remove" in names, offered)
+                    if not offered:
+                        self.assertEqual([n for n in names if capability.level_of(n) == "propose"], [])
+
+    def test_blocked_proposal_is_disclosed(self):
+        denied, vague = {"error": "policy deny"}, "移除申请被系统拒绝，需走审批"
+        answers, _, _ = self.ask([call("{}", "blacklist_remove"), text(vague)], result=denied)
+        self.assertEqual(answers, [vague + "\n\n[系统核对:本轮没有提交提案,待审批队列没有新增]"])
+        answers, _, _ = self.ask([call("{}", "blacklist_remove"), text(HONEST)], result=denied)
+        self.assertEqual(answers, [HONEST])
 
     def test_false_claim_is_rewritten_and_leaves_no_trace_in_history(self):
         answers, requests, agent = self.ask([text(CLAIM), text(HONEST)])
         self.assertEqual(answers, [HONEST])
         self.assertEqual(requests[1]["messages"][-1]["content"], core._FALSE_SUBMIT_HINT)
         self.assertNotIn(CLAIM, [m["content"] for m in agent.messages])
+
+    def test_rewrite_hint_says_when_submitting_is_not_possible(self):
+        answers, requests, _ = self.ask([text(CLAIM), text(HONEST)], question="该升黑的升黑,该出灰的出灰")
+        self.assertEqual(answers, [HONEST])
+        self.assertEqual(requests[1]["messages"][-1]["content"], core._NO_PROPOSAL_HINT)
+
+    def test_hint_matches_what_can_be_submitted(self):
+        for question, blocked in (("该升黑的升黑,该出灰的出灰", True), ("把 IP 移出黑名单,现在就要", True),
+                                  ("请把阈值改了,立即生效", True), ("提交拉黑 u_1002,现在就要", False),
+                                  ("u_1002 有风险吗", False)):
+            self.assertEqual(NOT_SUBMITTED_HINT in _hint_from_user(question), blocked, question)
 
     def test_model_may_submit_for_real_after_the_check(self):
         answers, _, agent = self.ask([text(CLAIM), call("{}", "blacklist_add"), text(CLAIM)])

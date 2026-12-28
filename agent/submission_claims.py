@@ -99,3 +99,12 @@ def submitted_ids(name: str, result: Any) -> List:
             and result.get("status") in _SUBMITTED):
         return [result.get("action_id")]
     return []
+
+
+def note_not_submitted(answer: str, tools_used: List[str]) -> str:
+    """调过提案工具但没提交成功,回答又没说清时补一句,免得用户去等审批。"""
+    from .tools.capability import level_of
+    if (not any(level_of(name) == "propose" for name in tools_used)
+            or re.search(r"(?:尚未|还没有?|没有|未能?)(?:成功)?提交", re.sub(r"[*`_ ]", "", answer))):
+        return answer
+    return answer + "\n\n[系统核对:本轮没有提交提案,待审批队列没有新增]"
