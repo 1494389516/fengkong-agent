@@ -62,7 +62,10 @@ SUMMARY_MISSING_CHARS = 400  # 上面这一行的长度上限
 SUMMARY_MAX_CHARS = 1700  # 补回账号后的长度上限,约等于 1024 token 的中文摘要
 _SUMMARY_UID = re.compile(r"(?<![A-Za-z0-9_])(?:UID_[0-9a-f]{8,16}|u_\d+|g_(?:norm|bot|ring|stl|rpt)_[A-Za-z0-9_]+)")
 # 摘要开头的"案例"部分只复述用户要求,里面出现账号不等于写了它的结论。
-_SUMMARY_CASE = re.compile(r"^[\W\d]*案例\W*?[:：](?:.*?(?=账号\W*?[:：])|[^\n]*)", re.M | re.S)
+_SUMMARY_CASE = re.compile(
+    r"^(?:%s)?[\W\d]*案例\W*?[:：](?:(?:(?!^(?:%s|%s)).)*?(?=账号\W*?[:：])|[^\n]*)" % (
+        SUMMARY_RESTORED_PREFIX, SUMMARY_RESTORED_PREFIX, SUMMARY_MISSING_PREFIX), re.M | re.S)
+_SUMMARY_UNLISTED = re.compile(r"另有 (\d+) 个没列出")
 
 # ⑤ checkpoint 摘要:每积累 N 次 ask 压缩一次旧历史。0 = 关闭(默认)。
 #   仅当"必须跨案例保留记忆、又不能 reset"时才开;否则优先用 ③ reset,更便宜也更缓存友好。
@@ -412,16 +415,16 @@ class Agent:
         first = body[0].get("content") or ""
         previous = (first[len(SUMMARY_PREFIX):]
                     if body[0]["role"] == "assistant" and first.startswith(SUMMARY_PREFIX) else "")
-        summary, missing = self._restore_dropped(summary, previous, body)
+        summary, missing, unlisted = self._restore_dropped(summary, previous, body)
         self.messages = [
             {"role": "system", "content": self._system},
             {"role": "assistant", "content": SUMMARY_PREFIX + summary},
         ] + self.messages[cut:]
         self._trimmed = {i - cut + 2: text for i, text in self._trimmed.items() if i >= cut}
         if missing and on_notice:
-            shown = "、".join(missing[:10]) + (" 等" if len(missing) > 10 else "")
+            shown = "、".join(missing[:10]) + (" 等" if len(missing) > 10 or unlisted else "")
             on_notice("压缩后有 %d 个查过的账号没留下结论,需要时请重新查:%s" % (
-                len(missing), self._tok.detokenize(shown) if getattr(self, "_privacy", False) else shown))
+                len(missing) + unlisted, self._tok.detokenize(shown) if getattr(self, "_privacy", False) else shown))
         return True
 
     def _request_summary(self, messages: List[Dict], request_tools: List[Dict],
@@ -535,8 +538,8 @@ class Agent:
     @staticmethod
     def _restore_dropped(summary: str, previous: str, body: List[Dict]) -> tuple:
         """模型压缩时可能漏掉更早的内容:最初提问始终原样保留,旧摘要里被漏掉的账号按原行补回。
-        补不回结论的已查账号单列一行。返回 (摘要, 没留下结论的账号)。"""
-        old = previous.splitlines()
+        补不回结论的已查账号单列一行。返回 (摘要, 没留下结论的账号, 更早就列不下的个数)。"""
+        old = previous.split("\n")
         request = next((line for line in old if line.startswith(SUMMARY_REQUEST_PREFIX)), None)
         if request is None and not previous:
             asked = next((m.get("content") or "" for m in body if m["role"] == "user"), "")
@@ -548,41 +551,55 @@ class Agent:
         # 最近查的在前;旧摘要里已标记为没有结论的继续跟踪。
         queried = [uid for m in reversed(body) for call in m.get("tool_calls") or []
                    for uid in _SUMMARY_UID.findall(call["function"].get("arguments") or "")]
+        unlisted = 0
         for line in old:
             if line.startswith(SUMMARY_MISSING_PREFIX):
                 queried += _SUMMARY_UID.findall(line)
+                unlisted += sum(map(int, _SUMMARY_UNLISTED.findall(line)))
+        # 去掉"案例"部分,行号与 old 对齐
+        old_results = _SUMMARY_CASE.sub(lambda m: "\n" * m.group().count("\n"), previous).split("\n")
 
         def restore(limit: int) -> tuple:
             out, size, seen, dropped = [*kept], len("\n".join(kept)), set(concluded), []
-            for line in old:
+            for line, result in zip(old, old_results):
                 if line.startswith((SUMMARY_REQUEST_PREFIX, SUMMARY_MISSING_PREFIX)):
                     continue
                 uids = _SUMMARY_UID.findall(line)
-                is_case = bool(_SUMMARY_CASE.match(line))
-                new = set(uids) - (seen | mentioned if is_case else seen)
-                line = SUMMARY_RESTORED_PREFIX + line.removeprefix(SUMMARY_RESTORED_PREFIX)
+                found = set(_SUMMARY_UID.findall(result))
+                new = (found | set(uids) - mentioned) - seen
+                line = line.removeprefix(SUMMARY_RESTORED_PREFIX)
+                if not found and not _SUMMARY_CASE.match(line):  # 单独补回一行时仍要认得出是用户要求
+                    line = "案例:" + line
+                line = SUMMARY_RESTORED_PREFIX + line
                 if not new:
                     continue
                 if size + len(line) + 1 > limit:
-                    dropped += [uid for uid in uids if uid in new]
+                    dropped += [uid for uid in uids if uid in found - seen]
                     continue
                 out.append(line)
                 size += len(line) + 1
-                if not is_case:
-                    seen |= new
+                seen |= found
             return out, [uid for uid in dict.fromkeys(queried + dropped) if uid not in seen]
 
-        out, missing = restore(SUMMARY_MAX_CHARS)
-        if missing:  # 给下面这一行腾出位置
-            out, missing = restore(SUMMARY_MAX_CHARS - SUMMARY_MISSING_CHARS)
-            note = ":共 %d 个账号用工具查过或尝试查过,摘要没有留下结论。需要时重新查,不要猜。" % len(missing)
-            listed = ""
-            for uid in missing:
-                if len(SUMMARY_MISSING_PREFIX + listed + uid + note) + 1 > SUMMARY_MISSING_CHARS:
+        def missing_line(missing: List[str]) -> str:
+            for count in range(len(missing), -1, -1):
+                hidden = len(missing) - count + unlisted
+                line = "%s%s%s:用工具查过或尝试查过,摘要没有留下结论。需要时重新查,不要猜。" % (
+                    SUMMARY_MISSING_PREFIX, " ".join(missing[:count]),
+                    "(另有 %d 个没列出)" % hidden if hidden else "")
+                if len(line) < SUMMARY_MISSING_CHARS:
                     break
-                listed += (" " if listed else "") + uid
-            out.append(SUMMARY_MISSING_PREFIX + listed + note)
-        return "\n".join(([request] if request else []) + out), missing
+            return line
+
+        reserve = 0
+        while True:  # 按提示的实际长度腾位置;腾位置可能再挤掉账号,提示随之变长
+            out, missing = restore(SUMMARY_MAX_CHARS - reserve)
+            note = missing_line(missing) if missing or unlisted else ""
+            needed = len(note) + 1 if note else 0
+            if needed <= reserve:
+                break
+            reserve = needed
+        return "\n".join(([request] if request else []) + out + ([note] if note else [])), missing, unlisted
 
     @staticmethod
     def _summary_messages(convo: str) -> List[Dict]:
