@@ -73,6 +73,49 @@ class ServiceRecoveryTests(unittest.TestCase):
         service_ready._cached = None
         self.assertEqual(self.get("/ready"), (503, {"ready": False, "checks": {"credentials": "expired"}}))
 
+    def test_expired_permission_is_not_hidden_by_other_credentials(self):
+        def write(*rows):
+            data = {}
+            for i, (tenant, permission, expires_in) in enumerate(rows):
+                (self.root / tenant).mkdir(exist_ok=True)
+                data["%064x" % i] = {
+                    "principal": "p", "tenant": tenant, "app": "app", "data_dir": str(self.root / tenant),
+                    "source_kind": "business", "permissions": [permission], "expires_at": time.time() + expires_in}
+            (self.root / "auth.json").write_text(json.dumps(data))
+            service_ready._cached = None
+
+        os.environ["FK_AUTH_CONFIG"] = str(self.root / "auth.json")
+        write(("a", "decisions.write", -1), ("a", "cases.read", 60))
+        self.assertEqual(self.get("/ready"), (503, {"ready": False, "checks": {"credentials": "expired"}}))
+        write(("a", "decisions.write", -1), ("a", "decisions.write", 60))
+        self.assertEqual(self.get("/ready")[1]["checks"]["credentials"], "ok")
+        write(("a", "decisions.write", -1), ("b", "decisions.write", 60))
+        status, body = self.get("/ready")
+        self.assertEqual((status, body["checks"]["credentials"]), (200, "partly_expired"))
+
+    def test_read_only_postgres_is_not_ready(self):
+        db = mock.Mock()
+        with mock.patch("agent.tools.online_store.connect", return_value=db), \
+                mock.patch("agent.storage.postgres", return_value=True):
+            for state, expected in (("on", 503), ("off", 200)):
+                db.execute.return_value.fetchone.return_value = (state,)
+                service_ready._cached = None
+                with self.subTest(state=state), mock.patch.object(service_ready, "logger"):
+                    self.assertEqual(self.get("/ready")[0], expected)
+
+    def test_stop_is_not_blocked_by_a_full_server(self):
+        for _ in range(4):
+            self.server._sem.acquire()
+        self.addCleanup(lambda: [self.server._sem.release() for _ in range(4)])
+        client = threading.Thread(target=lambda: self.assertRaises(OSError, self.get, "/health"))
+        client.start()
+        time.sleep(0.2)
+        stop = threading.Thread(target=self.server.shutdown, daemon=True)
+        stop.start()
+        stop.join(5)
+        self.assertFalse(stop.is_alive())
+        client.join(5)
+
     def test_broken_bundle_is_not_ready_but_last_known_good_is(self):
         with mock.patch("agent.runtime_bundle._load", side_effect=RuntimeError("bad")), \
                 self.assertLogs("agent.service_ready", "ERROR"):

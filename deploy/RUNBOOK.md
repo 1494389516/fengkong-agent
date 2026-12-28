@@ -19,10 +19,10 @@ docker compose -f deploy/compose.yaml logs --tail 200 runtime postgres
 |---|---|
 | 进程崩溃 | 会自动重启；反复重启时看日志 |
 | 显示 `unhealthy` 但没有重启 | Compose 不会因为健康检查失败而重启。确认不是数据库问题后执行 `docker compose -f deploy/compose.yaml restart runtime` |
-| `database: failed` | 查 PostgreSQL 的磁盘、连接数和日志。数据库恢复后服务会自动重连，不用重启；日志写 `schema migration required` 时，按 [POSTGRES.md](POSTGRES.md) 执行迁移 |
+| `database: failed` | 查 PostgreSQL 的磁盘、连接数和日志。数据库恢复后服务会自动重连，不用重启；日志写“只读状态”时，确认连的是不是主库、磁盘是否已满；写 `schema migration required` 时，按 [POSTGRES.md](POSTGRES.md) 执行迁移 |
 | `/health` 正常但 `/ready` 一直没响应 | 多半是数据库进程卡死、连接还在。执行 `docker compose -f deploy/compose.yaml restart postgres` |
 | `/cases` 返回 500，日志写 `storage_version does not exist` | 升级后没有重新授权，按 [POSTGRES.md](POSTGRES.md) 第 4 步重跑 `storage-migrate` |
-| `credentials: expired` 或 `failed` | 更新 `config/runtime-auth.json`，下次请求时生效 |
+| `credentials: expired`、`partly_expired` 或 `failed` | 更新 `config/runtime-auth.json`，下次请求时生效 |
 | `runtime_bundle: failed` | 检查签名包和公钥，按 [README.md](README.md) 重新发布或回滚 |
 | `runtime_bundle: last_known_good` | 仍可判定，但结果带 `degraded`；尽快重新发布 |
 | 更新后出错 | 切回上一个正常的提交，重新 `build` 并 `up -d` 这个服务。使用签名策略包时，策略包和代码要一起回滚 |

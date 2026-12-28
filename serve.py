@@ -66,8 +66,13 @@ class BoundedThreadingHTTPServer(ThreadingHTTPServer):
     request_queue_size = 128
 
     def __init__(self, server_address, RequestHandlerClass, max_concurrency: int = MAX_CONCURRENCY):
+        self._stopping = False
         self._sem = threading.BoundedSemaphore(max(1, int(max_concurrency)))
         super().__init__(server_address, RequestHandlerClass)
+
+    def shutdown(self) -> None:
+        self._stopping = True  # 名额占满时主循环卡在 process_request 里,也要能退出
+        super().shutdown()
 
     def drain(self, timeout: float) -> None:
         """停止接收后等已开始的请求做完,最多等 timeout 秒。"""
@@ -83,7 +88,10 @@ class BoundedThreadingHTTPServer(ThreadingHTTPServer):
             self._sem.release()
 
     def process_request(self, request, client_address):
-        self._sem.acquire()
+        while not self._sem.acquire(timeout=0.5):
+            if self._stopping:
+                self.shutdown_request(request)
+                return
         try:
             super().process_request(request, client_address)
         except BaseException:
