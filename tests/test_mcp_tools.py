@@ -208,6 +208,9 @@ class McpToolsTest(unittest.TestCase):
         self.assertIn("还没有记录", self.connect({"env_names": spec(fingerprint=None)})[0])
         self.assertIn("不一致", self.connect({"env_names": spec(fingerprint="0" * 64)})[0])
         self.assertFalse(mcp_tools._TOOLS)
+        notes = self.connect({"env_names": spec(fingerprint="abc"), "by_account": spec()})
+        self.assertIn("不一致", notes[0])
+        self.assertEqual(notes[1], "已接入外部服务 intel:by_account")
 
         self.connect({"by_account": spec(readable=["score"])})
         self.addCleanup(self.script.write_text, SERVER, encoding="utf-8")
@@ -343,7 +346,6 @@ class McpToolsTest(unittest.TestCase):
                 (self.stdio({"a": spec(send_identifiers={"ip": "address"})}), "send_identifiers"),
                 (self.stdio({"a": spec(readible=["x"])}), "不认识的配置项"),
                 (self.stdio({"a": spec(readable=["_unlisted_0"])}), "不能用"),
-                (self.stdio({"a": spec(fingerprint="abc")}), "64 位"),
                 (self.stdio({"a": spec(confirm="no")}), "true 或 false"),
                 (self.stdio({"a": spec()}, env=["NOT_SET_ANYWHERE"]), "NOT_SET_ANYWHERE"),
                 (self.stdio({"ip_reputation": spec(send_identifiers={"addr": "ip"})}), "参数不存在")):
