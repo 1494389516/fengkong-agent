@@ -57,8 +57,12 @@ _SUMMARY_RULES = (
     "全文不超过 %d 字,不用表格,不写工具调用过程;写不下时先删细节,不删账号。" % SUMMARY_OUTPUT_CHARS)
 SUMMARY_REQUEST_PREFIX = "【最初提问】"
 SUMMARY_RESTORED_PREFIX = "【补回的账号】"
+SUMMARY_MISSING_PREFIX = "【结论未保留】"
+SUMMARY_MISSING_CHARS = 400  # 上面这一行的长度上限
 SUMMARY_MAX_CHARS = 1700  # 补回账号后的长度上限,约等于 1024 token 的中文摘要
 _SUMMARY_UID = re.compile(r"(?<![A-Za-z0-9_])(?:UID_[0-9a-f]{8,16}|u_\d+|g_(?:norm|bot|ring|stl|rpt)_[A-Za-z0-9_]+)")
+# 摘要开头的"案例"部分只复述用户要求,里面出现账号不等于写了它的结论。
+_SUMMARY_CASE = re.compile(r"^[\W\d]*案例\W*?[:：](?:.*?(?=账号\W*?[:：])|[^\n]*)", re.M | re.S)
 
 # ⑤ checkpoint 摘要:每积累 N 次 ask 压缩一次旧历史。0 = 关闭(默认)。
 #   仅当"必须跨案例保留记忆、又不能 reset"时才开;否则优先用 ③ reset,更便宜也更缓存友好。
@@ -380,7 +384,7 @@ class Agent:
     # ⑤/⑥ 共用:把 system 之后、最后一个用户轮次之前的历史压成一条摘要。
     #   保留最后一个用户轮次的完整尾巴 —— 兜底可能在工具循环中途触发,
     #   当前轮的 user/assistant(tool_calls)/tool 配对不能拆。
-    def _checkpoint_now(self) -> bool:
+    def _checkpoint_now(self, on_notice=None) -> bool:
         """把最后一个用户轮次之前的历史压成摘要。返回是否真的压缩了 ——
         单轮内工具结果自身撑爆时,可压的旧历史为空,调用方据此改走当前轮兜底。"""
         user_pos = [i for i, m in enumerate(self.messages) if m["role"] == "user"]
@@ -408,12 +412,16 @@ class Agent:
         first = body[0].get("content") or ""
         previous = (first[len(SUMMARY_PREFIX):]
                     if body[0]["role"] == "assistant" and first.startswith(SUMMARY_PREFIX) else "")
-        summary = self._restore_dropped(summary, previous, body)
+        summary, missing = self._restore_dropped(summary, previous, body)
         self.messages = [
             {"role": "system", "content": self._system},
             {"role": "assistant", "content": SUMMARY_PREFIX + summary},
         ] + self.messages[cut:]
         self._trimmed = {i - cut + 2: text for i, text in self._trimmed.items() if i >= cut}
+        if missing and on_notice:
+            shown = "、".join(missing[:10]) + (" 等" if len(missing) > 10 else "")
+            on_notice("压缩后有 %d 个查过的账号没留下结论,需要时请重新查:%s" % (
+                len(missing), self._tok.detokenize(shown) if getattr(self, "_privacy", False) else shown))
         return True
 
     def _request_summary(self, messages: List[Dict], request_tools: List[Dict],
@@ -525,26 +533,56 @@ class Agent:
         return summary_messages
 
     @staticmethod
-    def _restore_dropped(summary: str, previous: str, body: List[Dict]) -> str:
-        """模型压缩时可能漏掉更早的内容:最初提问始终原样保留,旧摘要里被漏掉的账号按原行补回。"""
+    def _restore_dropped(summary: str, previous: str, body: List[Dict]) -> tuple:
+        """模型压缩时可能漏掉更早的内容:最初提问始终原样保留,旧摘要里被漏掉的账号按原行补回。
+        补不回结论的已查账号单列一行。返回 (摘要, 没留下结论的账号)。"""
         old = previous.splitlines()
         request = next((line for line in old if line.startswith(SUMMARY_REQUEST_PREFIX)), None)
         if request is None and not previous:
             asked = next((m.get("content") or "" for m in body if m["role"] == "user"), "")
             request = SUMMARY_REQUEST_PREFIX + " ".join(asked[:SUMMARY_MESSAGE_CHARS].split()) if asked else None
-        out = [line for line in summary.splitlines() if not line.startswith(SUMMARY_REQUEST_PREFIX)]
-        size = len("\n".join(out))
-        seen = set(_SUMMARY_UID.findall("\n".join(out)))
+        kept = [line for line in summary.splitlines()
+                if not line.startswith((SUMMARY_REQUEST_PREFIX, SUMMARY_MISSING_PREFIX))]
+        mentioned = set(_SUMMARY_UID.findall("\n".join(kept)))
+        concluded = set(_SUMMARY_UID.findall(_SUMMARY_CASE.sub("", "\n".join(kept))))
+        # 最近查的在前;旧摘要里已标记为没有结论的继续跟踪。
+        queried = [uid for m in reversed(body) for call in m.get("tool_calls") or []
+                   for uid in _SUMMARY_UID.findall(call["function"].get("arguments") or "")]
         for line in old:
-            if line.startswith(SUMMARY_REQUEST_PREFIX):
-                continue
-            uids = set(_SUMMARY_UID.findall(line))
-            line = SUMMARY_RESTORED_PREFIX + line.removeprefix(SUMMARY_RESTORED_PREFIX)
-            if uids - seen and size + len(line) + 1 <= SUMMARY_MAX_CHARS:
+            if line.startswith(SUMMARY_MISSING_PREFIX):
+                queried += _SUMMARY_UID.findall(line)
+
+        def restore(limit: int) -> tuple:
+            out, size, seen, dropped = [*kept], len("\n".join(kept)), set(concluded), []
+            for line in old:
+                if line.startswith((SUMMARY_REQUEST_PREFIX, SUMMARY_MISSING_PREFIX)):
+                    continue
+                uids = _SUMMARY_UID.findall(line)
+                is_case = bool(_SUMMARY_CASE.match(line))
+                new = set(uids) - (seen | mentioned if is_case else seen)
+                line = SUMMARY_RESTORED_PREFIX + line.removeprefix(SUMMARY_RESTORED_PREFIX)
+                if not new:
+                    continue
+                if size + len(line) + 1 > limit:
+                    dropped += [uid for uid in uids if uid in new]
+                    continue
                 out.append(line)
                 size += len(line) + 1
-                seen |= uids
-        return "\n".join(([request] if request else []) + out)
+                if not is_case:
+                    seen |= new
+            return out, [uid for uid in dict.fromkeys(queried + dropped) if uid not in seen]
+
+        out, missing = restore(SUMMARY_MAX_CHARS)
+        if missing:  # 给下面这一行腾出位置
+            out, missing = restore(SUMMARY_MAX_CHARS - SUMMARY_MISSING_CHARS)
+            note = ":共 %d 个账号用工具查过或尝试查过,摘要没有留下结论。需要时重新查,不要猜。" % len(missing)
+            listed = ""
+            for uid in missing:
+                if len(SUMMARY_MISSING_PREFIX + listed + uid + note) + 1 > SUMMARY_MISSING_CHARS:
+                    break
+                listed += (" " if listed else "") + uid
+            out.append(SUMMARY_MISSING_PREFIX + listed + note)
+        return "\n".join(([request] if request else []) + out), missing
 
     @staticmethod
     def _summary_messages(convo: str) -> List[Dict]:
@@ -570,7 +608,8 @@ class Agent:
                 [self.messages[0], *self.messages[cut:], {"role": "user", "content": _LAST_CALL_HINT}],
                 request_tools, wanted)
             # 摘要的输出计费一次,随后又作为下一次请求的输入;输入估算偏高,按两倍留。
-            needed = following + wanted + 3 * max_summary + SUMMARY_MESSAGE_CHARS + reserve  # 最初提问随摘要保留
+            # 最初提问和没留下结论的账号由程序加进摘要,另外留。
+            needed = following + wanted + 3 * max_summary + SUMMARY_MESSAGE_CHARS + SUMMARY_MISSING_CHARS + reserve
             return self._case_request_limit(request, summary_tools, needed)[1] == needed
         except PermissionError:
             return False
@@ -641,7 +680,7 @@ class Agent:
         budget = getattr(self, "context_token_budget", CONTEXT_EST_TOKEN_BUDGET)
         if budget <= 0 or self._estimate_context_tokens(extra) <= budget:
             return False
-        compacted = self._checkpoint_now() if allow_checkpoint else False
+        compacted = self._checkpoint_now(on_notice) if allow_checkpoint else False
         if self._estimate_context_tokens(extra) > budget:
             for i in self._stale_results():
                 self._trim_message(i)
@@ -656,7 +695,7 @@ class Agent:
         return compacted
 
     # ⑤ 周期触发:每 CHECKPOINT_EVERY 次 ask 压缩一次。
-    def _maybe_checkpoint(self) -> None:
+    def _maybe_checkpoint(self, on_notice=None) -> None:
         if CHECKPOINT_EVERY <= 0:
             return
         self._asks_since_ckpt += 1
@@ -664,7 +703,7 @@ class Agent:
             return
         self._asks_since_ckpt = 0
         try:
-            self._checkpoint_now()
+            self._checkpoint_now(on_notice)
         except PermissionError as exc:
             if "case token budget exhausted" not in str(exc):
                 raise
@@ -953,7 +992,7 @@ class Agent:
                     msg.content = note_not_submitted(msg.content, tools_used)
                 # ⑦ 历史里保持 token 形态(一致性),展示给人时反解
                 self.messages.append({"role": "assistant", "content": msg.content})
-                self._maybe_checkpoint()  # ⑤
+                self._maybe_checkpoint(on_notice)  # ⑤
                 answer = msg.content or ""
                 latency["total_ms"] = (time.monotonic() - _t0) * 1000
                 self._log_ask(user_input, answer, ask_usage, tools_used,
