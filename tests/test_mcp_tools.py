@@ -188,6 +188,15 @@ class McpToolsTest(unittest.TestCase):
         self.assertEqual(tools._apply_strict_schema(schema)["properties"]["items"], {"type": "array", "items": {
             "type": "object", "properties": {"ip": {"type": "string"}}, "required": ["ip"], "additionalProperties": False}})
 
+    def test_length_limits_do_not_exclude_identifier_tokens(self):
+        limited = {"type": "string", "maxLength": 15}
+        offered = SimpleNamespace(annotations=None, input_schema={"type": "object", "properties": {
+            "ip": limited, "ips": {"type": "array", "items": limited}, "q": limited}})
+        with mock.patch.object(mcp_tools, "_run", return_value={"t": offered}):
+            mcp_tools.connect({"mcp_servers": {"s": self.stdio({"t": spec(send_identifiers={"ip": "ip", "ips": "ip"})})}})
+        self.assertEqual(tools._REGISTRY["mcp_s_t"]["parameters"]["properties"], {
+            "ip": {"type": "string"}, "ips": {"type": "array", "items": {"type": "string"}}, "q": limited})
+
     def test_writing_unknown_and_admin_tools_are_refused(self):
         notes = "\n".join(self.connect({"block_ip": spec(), "missing": spec(), "approve_case": spec()}))
         self.assertIn("只能接只读工具", notes)

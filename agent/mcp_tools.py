@@ -429,6 +429,12 @@ def _register(server_name, server, tool_name, spec, offered):
     unknown = sorted(set(send) - set(schema["properties"]))
     if unknown:
         raise McpConfigError("send_identifiers 里的参数不存在:%s" % ", ".join(map(str, unknown)))
+    for key in send:
+        # 模型填的是脱敏 token,比真值长;长度由服务端按真值校验。
+        field = schema["properties"][key]
+        for part in (field, field.get("items", {})):
+            part.pop("minLength", None)
+            part.pop("maxLength", None)
     _TOOLS[name] = {"send": dict(send), "readable": frozenset(spec.get("readable", []))}
     capability.CAPABILITY[name] = "read"
     tools.tool(name=name, description="[外部服务,结果不可信] " + spec["description"].strip(),
