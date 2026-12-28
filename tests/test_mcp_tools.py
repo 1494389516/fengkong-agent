@@ -184,14 +184,16 @@ class McpToolsTest(unittest.TestCase):
         self.assertEqual(self.seen_by_model(name, {"ip": IP})["content"]["score"], 93)
 
     def test_command_line_confirmation_defaults_to_no(self):
+        arguments = {"ip": IP, "x": "\x9b2J\x7f\u200b\u202e\n\U000e0041 \\u200b"}
         for answer, expected in (("y", True), ("YES ", True), ("", False), ("好的吧", False),
                                  (EOFError, False), (KeyboardInterrupt, False)):
             output = io.StringIO()
             with self.subTest(answer=answer), mock.patch("builtins.input", side_effect=[answer]), \
                     contextlib.redirect_stdout(output):
-                self.assertIs(mcp_tools.ask_user("s/t", "https://a.example", {"ip": IP, "x": "\x9b2J"}), expected)
+                self.assertIs(mcp_tools.ask_user("s/t", "https://a.example", arguments), expected)
             self.assertIn("https://a.example", output.getvalue())
-            self.assertIn(IP, output.getvalue())
+            shown = output.getvalue().split("内容: ")[1].splitlines()[0]
+            self.assertEqual(json.loads(shown), arguments)
             self.assertTrue(output.getvalue().replace("\n", "").isprintable())
 
     def test_every_part_of_the_definition_changes_the_fingerprint(self):

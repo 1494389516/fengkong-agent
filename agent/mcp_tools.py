@@ -177,6 +177,12 @@ def _plain(text):
     return "".join(c if c.isprintable() else " " for c in text)
 
 
+def _exact(value):
+    """给人核对的 JSON:看不见的字符写成转义,显示的内容和真实内容一一对应。"""
+    return "".join(c if c.isprintable() else json.dumps(c)[1:-1] if ord(c) != 0x7f else "\\u007f"
+                   for c in json.dumps(value, ensure_ascii=False))
+
+
 async def _list_tools(client):
     tools, cursor = [], None
     for _ in range(20):
@@ -337,7 +343,7 @@ def _caller(server_name, server, tool_name, spec, approve):
 def ask_user(tool, target, arguments):
     """命令行确认:显示发给谁、发什么,只有输入 y 才发送。"""
     print("  [外传确认] 工具 %s,发往 %s" % (_plain(tool), _plain(target)))
-    print("    内容: %s" % _plain(json.dumps(arguments, ensure_ascii=False)))
+    print("    内容: %s" % _exact(arguments))
     try:
         return input("    同意发送吗?[y/N] ").strip().lower() in ("y", "yes")
     except (EOFError, KeyboardInterrupt):
@@ -532,7 +538,7 @@ def main(argv=None):
             print("  %s%s: %s" % (_plain(tool.name), state, _plain(tool.description or "").strip()))
             for label, key in (("标题", "title"), ("参数", "input_schema"), ("返回", "output_schema"), ("声明", "annotations")):
                 if definition[key]:
-                    print("    %s: %s" % (label, _plain(json.dumps(definition[key], ensure_ascii=False))))
+                    print("    %s: %s" % (label, _exact(definition[key])))
             print("    fingerprint: %s" % mark)
     return int(failed)
 
