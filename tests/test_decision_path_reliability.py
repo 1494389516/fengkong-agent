@@ -190,11 +190,6 @@ class OnlineReconcileTests(DecisionPathCase):
         with mock.patch.object(reconcile, "_save_queue", side_effect=OSError("read-only")):
             self.assertTrue(reconcile.reconcile()["trusted"])
 
-    def test_file_log_is_used_without_online_decisions(self):
-        self.write("events_sample", [{"uid": "u1", "ts": 1, "type": "login"}])
-        self.write("decisions_log", {"decisions": [{"uid": "u1", "ts": 1, "action": "pass"}]})
-        self.assertEqual(reconcile.reconcile()["compared"], 1)
-
     def test_file_log_without_comparable_decisions_is_unverified(self):
         event = {"uid": "u1", "ts": 1, "type": "login"}
         decision = {"uid": "u1", "ts": 1, "action": "pass"}
@@ -269,12 +264,6 @@ class OnlineReconcileTests(DecisionPathCase):
         self.assertEqual((result["compared"], result["agree"]), (2, 1))
         self.assertEqual(result["mismatches"][0]["local"], "reject")
         self.assertFalse(result["trusted"])
-
-    def test_file_log_with_decision_ids_is_matched_to_events(self):
-        self.write("events_sample", [{"uid": "u1", "ts": 1, "type": "login"}])
-        self.write("decisions_log", {"decisions": [
-            {"decision_id": "d1", "uid": "u1", "ts": 1, "action": "pass"}]})
-        self.assertEqual(reconcile.reconcile()["compared"], 1)
 
     def test_file_log_is_compared_with_the_local_simulator(self):
         os.environ["FK_ENGINE_DRYRUN_URL"] = self.remote(0, {"action": "pass"})

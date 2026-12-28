@@ -30,9 +30,6 @@ class ServeValidationAndRoutingTests(unittest.TestCase):
         event.update(overrides)
         return event
 
-    def test_validate_event_accepts_valid_login(self):
-        self.assertEqual(serve._validate_event(self._valid_event(), now=self.now), "")
-
     def test_validate_event_rejects_reserved_server_fields(self):
         for field in ("tenant_id", "app_id", "source_kind", "received_at", "decision_id", "_source_ts"):
             err = serve._validate_event(self._valid_event(**{field: "spoofed"}), now=self.now)

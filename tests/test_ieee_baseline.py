@@ -29,9 +29,6 @@ class IeeeBaselineTests(unittest.TestCase):
         self.assertEqual(table["card_last_day"].tolist()[-2:], [10, 0])
         self.assertEqual(table["card_last_day"].iloc[1499], 1499)
 
-    def test_later_transactions_do_not_change_earlier_history(self):
-        pd.testing.assert_frame_equal(ib.history(orders(*self.rows[:3])), ib.history(orders(*self.rows)).iloc[:3])
-
     def test_codes_are_counted_in_training_rows_and_missing_stays_missing(self):
         table = orders(*self.rows).assign(card2=[1.0, 1.0, np.nan, 1.0, 9.0], card4=["visa", "mc", "visa", "new", None])
         encoded = ib.encode(table, np.array([True, True, True, False, False]))

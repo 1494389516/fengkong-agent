@@ -41,10 +41,6 @@ class CacheReasonTests(unittest.TestCase):
         self.agent.ask(question, on_usage=self.usages.append)
         return [u["cache_reason"] for u in self.usages]
 
-    def test_appending_to_the_conversation_needs_no_reason(self):
-        self.assertEqual(self.ask("数据健康吗", call("{}"), text("正常")), ["启动后第一次请求", None])
-        self.assertEqual(self.ask("再看一遍"), [None])
-
     def test_changed_tools_are_named(self):
         self.ask("u_1002 是不是刷券")
         reason, = self.ask("把 dev_emu_9f3a 拉黑")

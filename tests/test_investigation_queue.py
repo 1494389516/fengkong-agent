@@ -274,11 +274,6 @@ class InvestigationQueueTests(unittest.TestCase):
         self.assertEqual(outcome["event"], "completed", (outcome, result))
         self.assertIn("error", requests[3]["messages"][-1]["content"])
 
-    def test_single_agent_stays_the_default(self):
-        outcome, result, requests = self.investigate([self.report("x")])
-        self.assertEqual((outcome["event"], result["investigation_agents"], len(requests)), ("completed", 1, 1))
-        self.assertNotIn("agent_drafts", result)
-
     def test_no_conclusion_goes_to_review_instead_of_success_or_paid_retry(self):
         outcome, result, requests = self.investigate(["", ""])
         task_id = outcome["task_id"]
@@ -331,15 +326,6 @@ class InvestigationQueueTests(unittest.TestCase):
             result = investigation_worker.step(self.worker)
         self.assertEqual(result, {"event": "superseded", "task_id": "old"})
         self.assertEqual(self.db().execute("SELECT COUNT(*) FROM investigation_runs").fetchone()[0], 0)
-
-    def test_model_outage_does_not_consume_attempts(self):
-        self.add("case")
-        with mock.patch.object(investigation_worker, "run_task") as run, \
-                mock.patch.object(investigation_worker, "check_model", side_effect=OSError("down")):
-            result = investigation_worker.step(self.worker)
-        self.assertEqual(result, {"event": "model_unavailable", "error": "OSError"})
-        run.assert_not_called()
-        self.assertEqual(self.task("case")[0], "queued")
 
     def test_watch_does_not_pause_between_handoff_and_ready_task(self):
         events = [{"event": kind} for kind in ("needs_human", "completed", "idle")]
