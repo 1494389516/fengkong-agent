@@ -148,7 +148,7 @@ def _session(scope):
     production = os.environ.get('FK_ENV', '').lower() in ('prod', 'production')
     if not production and actions.recover_approval_transaction():
         print("[恢复] 检测到未完成审批事务,已回滚到审批前状态。")
-    for note in mcp_tools.connect(load_config()):  # 先注册,Agent 的工具集指纹才包含外部工具
+    for note in mcp_tools.connect(load_config(), mcp_tools.ask_user):  # 先注册,Agent 的工具集指纹才包含外部工具
         print("[MCP] " + note)
     agent = Agent()
     print("风控分析 agent(模型: %s%s)。" % (

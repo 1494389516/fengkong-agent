@@ -91,7 +91,7 @@ Agent 的 token 预算可在 `config.yaml` 调整，按 `reset()` 划分案例�
 
 命令行 Agent 可以调用外部 MCP 服务查询 IP 信誉、威胁情报、工单等，支持远程 HTTP（Streamable HTTP）和本地命令行（stdio）。默认不接。在线判定和自动调查任务不使用外部服务。
 
-先在 `config.yaml` 只写连接方式，查看服务提供的工具和参数：
+先在 `config.yaml` 只写连接方式，查看服务提供的工具、参数和定义指纹：
 
 ```yaml
 mcp_servers:
@@ -109,17 +109,21 @@ mcp_servers:
 python -m agent.mcp_tools                # 需要 DEEPSEEK_API_KEY，不会调用模型
 ```
 
-再逐个列出要用的工具，重启 Agent 生效：
+核对定义后，再逐个列出要用的工具，重启 Agent 生效：
 
 ```yaml
     tools:
       ip_reputation:
         description: 查询 IP 的外部信誉分和类别   # 必填，给模型看；服务端自带的说明不采用
+        fingerprint: 3f1c...                    # 必填，上一步输出的 64 位指纹，表示这份定义你审过
         send_identifiers: {ip: ip}               # 可选，参数名: 标识类型（uid/device_id/ip/email/phone）
+        confirm: true                           # 可选，默认 true；false 表示发送标识前不询问
         readable: [score, category]              # 可选，模型能看到的返回字段；纯文本结果的字段名是 text
 ```
 
 - **只接只读工具：** 是否只读由配置人确认；服务声明会修改数据的工具拒绝接入。
+- **定义变了就停用：** 启动时和每次调用前，都核对工具的说明、参数、返回和只读声明。和 `fingerprint` 不一致就停用；用上面的命令重新核对，确认后换成新指纹。
+- **外传前确认：** 调用会带上 `send_identifiers` 放行的参数时，命令行先显示发给谁、发什么，输入 `y` 才发送。查询量大又信得过的工具，可以设 `confirm: false`。
 - **标识默认不外传：** 参数里有账号、设备号、IP、邮箱、手机号或脱敏占位符时不发送，除非 `send_identifiers` 放行了该参数的这一类标识。人名等没有固定格式的内容识别不出来，不要接入要求填写这类内容的工具。
 - **返回内容默认不给模型：** 脱敏开启时，模型只能看到 `readable` 里的字段，其中的标识仍会脱敏。每一层要看的字段都要列出；没列出的上层字段，名字会换成编号。
 - **不可信：** 外部结果标为不可信。读过外部结果的那一轮不能提交提案，用户看过回答后可以另发消息要求提交。
