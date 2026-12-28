@@ -101,7 +101,7 @@ impl FairQueue {
     fn acquire(&self, py: Python<'_>, key: String, timeout: f64, next: bool) -> PyResult<Turn> {
         let deadline = deadline(timeout)?;
         let queue = lock(&self.queues).entry(key).or_default().clone();
-        match py.allow_threads(|| acquire(&queue, deadline, next)) {
+        match py.detach(|| acquire(&queue, deadline, next)) {
             Some(_) => Ok(Turn { queue: Some(queue) }),
             None => Err(PyTimeoutError::new_err("write queue timeout")),
         }
@@ -184,7 +184,7 @@ impl Coalescer {
     ) -> PyResult<bool> {
         let deadline = deadline(timeout)?;
         let runs = lock(&self.keys).entry(key).or_default().clone();
-        match py.allow_threads(|| claim(&runs, deadline)) {
+        match py.detach(|| claim(&runs, deadline)) {
             Err(()) => Err(PyTimeoutError::new_err("shared run timeout")),
             Ok(None) => Ok(false),
             Ok(Some(run)) => {
