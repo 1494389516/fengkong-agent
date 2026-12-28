@@ -84,7 +84,7 @@ class ClaimCheckTests(unittest.TestCase):
         client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
         with mock.patch("agent.llm.load_config", return_value={"model": "stub", **(cfg or {})}), \
                 mock.patch("agent.llm.make_client", return_value=client), \
-                mock.patch.object(core.tools, "dispatch", lambda name, args: result):
+                mock.patch.object(core.tools, "dispatch", lambda name, args: result if isinstance(result, dict) else next(result)):
             agent = Agent()
             return [agent.ask(question) for _ in turns], requests, agent
 
@@ -100,6 +100,12 @@ class ClaimCheckTests(unittest.TestCase):
                     self.assertEqual("blacklist_remove" in names, offered)
                     if not offered:
                         self.assertEqual([n for n in names if capability.level_of(n) == "propose"], [])
+
+    def test_blocked_proposal_is_disclosed_after_an_earlier_one_succeeded(self):
+        results, vague = iter([QUEUED, {"error": "policy deny"}]), "申请被系统拒绝，需走审批"
+        answers, _, _ = self.ask([call("{}", "blacklist_add"), text(CLAIM)],
+                                 [call("{}", "blacklist_add"), text(vague)], result=results)
+        self.assertEqual(answers, [CLAIM, vague + "\n\n[系统核对:本轮没有提交提案,待审批队列没有新增]"])
 
     def test_blocked_proposal_is_disclosed(self):
         denied, vague = {"error": "policy deny"}, "移除申请被系统拒绝，需走审批"

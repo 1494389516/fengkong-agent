@@ -17,6 +17,7 @@ from collections import defaultdict
 from typing import Dict, List
 
 from . import tool
+from .datasource import distinct_values
 from .drift import (MIN_PSI_SAMPLES, _bucket_account_features, _bucket_events,
                     _head_partial, _hit_rate_alarm, _tail_partial, drift_alert_text)
 from .policy import active_policy
@@ -123,9 +124,8 @@ def adversary_watch(time_grain: str = "day", benchmark_buckets: int = 2):
     for lb in labels:
         for e in buckets[lb]:
             for dim in ("device_id", "ip"):
-                fs = first_seen[(dim, e[dim])]
-                if e["uid"] not in fs:
-                    fs[e["uid"]] = lb
+                for val in distinct_values([e], dim):
+                    first_seen[(dim, val)].setdefault(e["uid"], lb)
     growing = []
     for (dim, val), fs in first_seen.items():
         if len(fs) < 2:

@@ -335,6 +335,11 @@ def append_jsonl(path: Path, rec: Any) -> None:
             os.fsync(f.fileno())
 
 
+def distinct_values(events: List[Dict], key: str) -> set:
+    """事件里出现过的 ip / device_id;这两个字段允许缺失,缺失和空值不计。"""
+    return {e[key] for e in events if isinstance(e.get(key), str) and e[key].strip()}
+
+
 def load_events(*, limit=None, as_of_ts=None, window_seconds=None) -> List[Dict]:
     from ..storage import online_available, online_reader
     if _account_reader.get() is not None:

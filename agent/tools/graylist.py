@@ -18,7 +18,7 @@ from typing import Dict
 from . import tool
 from .backtest import account_verdicts
 from .blacklist import _expired
-from .datasource import load_blacklist, load_events, load_reports
+from .datasource import distinct_values, load_blacklist, load_events, load_reports
 from .policy import active_policy
 
 
@@ -44,8 +44,9 @@ def graylist_review():
     clock = max((e["ts"] for e in events), default=0)
     by_val: Dict[tuple, set] = {}
     for e in events:
-        by_val.setdefault(("ip", e["ip"]), set()).add(e["uid"])
-        by_val.setdefault(("device_id", e["device_id"]), set()).add(e["uid"])
+        for dim in ("ip", "device_id"):
+            for val in distinct_values([e], dim):
+                by_val.setdefault((dim, val), set()).add(e["uid"])
     reports = load_reports()
 
     entries = []

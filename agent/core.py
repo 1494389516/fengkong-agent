@@ -841,8 +841,7 @@ class Agent:
                     msg.content = checked_answer(
                         user_input, msg.content,
                         lambda key, value: self._tok.tokenize_data(value, key) if self._privacy else value)
-                    if not submitted_before:
-                        msg.content = note_not_submitted(msg.content, tools_used)
+                    msg.content = note_not_submitted(msg.content, tools_used)
                 # ⑦ 历史里保持 token 形态(一致性),展示给人时反解
                 self.messages.append({"role": "assistant", "content": msg.content})
                 self._maybe_checkpoint()  # ⑤

@@ -18,7 +18,7 @@ from . import tool
 from .ask_state import NON_ORDER_TYPES, PROFILE_HINT, WHITELIST_HINT
 from .backtest import account_verdicts
 from .blacklist import blacklist_query
-from .datasource import audit_log_path, load_accounts, load_events, load_reports
+from .datasource import audit_log_path, distinct_values, load_accounts, load_events, load_reports
 from .features import feature_stats
 from .graph import component_summary
 from .intel import ip_type_summary
@@ -142,11 +142,13 @@ def account_profile(uid: str):
             first_order["ts"] - acct["registered_at"] if first_order else None)
         # 案发设备 vs 注册设备:老号突然全换环境是盗用信号(自身基线的档案版)
         if mine and acct.get("register_device"):
-            used_devices = {e["device_id"] for e in mine}
-            if acct["register_device"] not in used_devices:
+            used_devices = distinct_values(mine, "device_id")
+            if used_devices and acct["register_device"] not in used_devices:
+                gaps = sum(not distinct_values([e], "device_id") for e in mine)
+                scope = "近期有设备号的事件(另有 %d 条缺设备号)" % gaps if gaps else "近期事件"
                 result["registration_flags"] = reg_flags + [
-                    "近期事件全部来自非注册设备(注册 %s,近期 %s)" % (
-                        acct["register_device"], "、".join(sorted(used_devices)))]
+                    "%s全部来自非注册设备(注册 %s,近期 %s)" % (
+                        scope, acct["register_device"], "、".join(sorted(used_devices)))]
         result["value"] = _value_tier(acct.get("ltv", 0.0))
 
     # 当前名单状态与历史事件的实际降档分开。保留失效记录，避免把“不适用”误当作“从未加白”。
@@ -167,7 +169,7 @@ def account_profile(uid: str):
         result["features"] = feats
         result["behavior_paths"] = feats.get("behavior")  # 序列签名,档案顶层直读
         # IP 质量:distinct_ip 是数量,这里是物种(家宽/基站/机房/代理)
-        result["ip_types"] = ip_type_summary({e["ip"] for e in mine})
+        result["ip_types"] = ip_type_summary(distinct_values(mine, "ip"))
         result["speak"] = PROFILE_HINT
         mon = account_monitor(uid)
         result["monitor"] = {k: mon[k] for k in

@@ -414,6 +414,58 @@ class ResultVisibilityTests(unittest.TestCase):
                      "昨天那单没问题今天 5000 元的这笔订单怎么判"):
             self.assertFalse(missing_order_amount(text), text)
 
+    def test_replay_accepts_blank_for_identifiers_the_record_lacks(self):
+        from agent.tools import ask_state
+        login = {"uid": "u_9", "type": "login", "ts": 100, "device_id": "d1"}
+        with mock.patch("agent.tools.datasource.load_events", return_value=[login, {"uid": "u_8", "type": "login", "ts": 100, "ip": None}]):
+            for event, known in ((login, True), (dict(login, ip=""), True), (dict(login, ip="1.1.1.1"), False),
+                                 (dict(login, device_id=""), False), (dict(login, ts=0), False),
+                                 ({"uid": "u_8", "type": "login", "ts": 100, "ip": "", "device_id": ""}, True)):
+                self.assertEqual(ask_state._is_recorded(event), known, event)
+
+    def test_login_without_ip_or_device_replays_after_device_lookup(self):
+        from agent import tools
+        from agent.tools import ask_state
+        from agent.tools.capability import request_scope
+        from agent.tools.datasource import load_events
+        self.use_temp_data()
+        tools.ensure_loaded()
+        self.addCleanup(ask_state.end_ask)
+        events = load_events()
+        for missing in (("ip",), ("device_id",), ("ip", "device_id")):
+            for blank in (False, True):
+                login = {"uid": "u_1001", "type": "login", "ts": 1784200000, "ip": "112.96.100.23", "device_id": "dev_iphone_a1"}
+                for key in missing:
+                    login[key] = None
+                    if not blank:
+                        del login[key]
+                ask_state.begin_ask()
+                with self.subTest(login=login), request_scope(None, "u_1001 刚下了一笔大单怎么判？另外回放它最近一次登录"):
+                    path = Path(os.environ["FK_DATA_DIR"]) / "events_sample.json"
+                    path.write_text(json.dumps(events + [login]), encoding="utf-8")
+                    tools.dispatch("device_intel", {"device_id": "dev_iphone_a1"})
+                    latest = next(e for e in tools.dispatch("account_profile", {"uid": "u_1001"})["latest_events"]
+                                  if e["type"] == "login")
+                    self.assertEqual(latest, {k: v for k, v in login.items() if v and k != "uid"})
+                    event = dict({"ip": "", "device_id": ""}, uid="u_1001", **latest)
+                    self.assertIn("action", tools.dispatch("rule_eval", {"event": event}))
+
+    def test_profile_stays_available_for_replay_after_device_lookup(self):
+        from agent import tools
+        from agent.tools import ask_state
+        from agent.tools.capability import request_scope
+        self.use_temp_data()
+        tools.ensure_loaded()
+        self.addCleanup(ask_state.end_ask)
+        for question, available in (("u_1001 刚下了一笔大单怎么判？另外回放它最近一次登录", True),
+                                    ("u_1001 刚下了一笔大单怎么判？", False), ("这台设备有哪些账号", False)):
+            ask_state.begin_ask()
+            with request_scope(None, question):
+                tools.dispatch("device_intel", {"device_id": "dev_iphone_a1"})
+                profile = tools.dispatch("account_profile", {"uid": "u_1001"})
+            self.assertEqual("latest_events" in profile, available, question)
+            self.assertEqual("deferred" in profile, not available, question)
+
     def test_missing_amount_keeps_replay_of_other_events(self):
         from agent import tools
         from agent.tools import ask_state

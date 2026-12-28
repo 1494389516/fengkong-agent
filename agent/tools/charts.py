@@ -21,7 +21,7 @@ import seaborn as sns  # noqa: E402
 from . import tool  # noqa: E402
 from .backtest import account_verdicts, backtest  # noqa: E402
 from .blacklist import blacklist_query  # noqa: E402
-from .datasource import load_accounts, load_events, load_labels, load_reports  # noqa: E402
+from .datasource import distinct_values, load_accounts, load_events, load_labels, load_reports  # noqa: E402
 from .featurelib import account_features, batch_features, behavior_paths, percentile_rank  # noqa: E402
 from .intel import device_type_summary, ip_info, ip_type_summary  # noqa: E402
 from .monitor import account_monitor  # noqa: E402
@@ -246,6 +246,9 @@ def chart_account_timeline(uid: str):
     feats = account_features(uid)
     verdict = account_verdicts([uid], load_events())[uid]
     types = sorted(df["type"].unique())
+    # 缺 IP 的事件也要画出来,单列一条,不当成一个 IP
+    no_ip = _t("缺 IP", "no IP")
+    df["ip"] = [e["ip"] if distinct_values([e], "ip") else no_ip for e in df.to_dict("records")]
     ips = sorted(df["ip"].unique())
     color = {ip: PALETTE[i % len(PALETTE)] for i, ip in enumerate(ips)}
 

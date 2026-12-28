@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 from typing import Dict, List
 
 from . import tool
-from .datasource import data_dir, load_events, load_labels
+from .datasource import data_dir, distinct_values, load_events, load_labels
 from .featurelib import account_features
 
 # 与群体分析/图表的特征列对齐(featurelib.batch_features 同一组口径)
@@ -95,9 +95,11 @@ def split_datasets(split_ratio: float = 0.7) -> Dict:
 def _shared_device_accounts(uid: str) -> int:
     """反向基数(纯 Python):该账号用过的设备中被最多账号共用的那台的账号数。"""
     dev_uids: Dict[str, set] = {}
-    for e in load_events():
-        dev_uids.setdefault(e["device_id"], set()).add(e["uid"])
-    used = {e["device_id"] for e in load_events() if e["uid"] == uid}
+    events = load_events()
+    for e in events:
+        for dev in distinct_values([e], "device_id"):
+            dev_uids.setdefault(dev, set()).add(e["uid"])
+    used = distinct_values([e for e in events if e["uid"] == uid], "device_id")
     return max((len(dev_uids[d]) for d in used), default=0)
 
 
