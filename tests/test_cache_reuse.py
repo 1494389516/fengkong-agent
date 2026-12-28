@@ -131,6 +131,25 @@ class CacheReuseTests(unittest.TestCase):
                 self.assertIn("tools", self.requests[self.sent])
                 self.assertNotIn("tools", self.requests[self.sent + 1])
 
+    def test_long_request_is_used_only_when_its_fallback_is_also_affordable(self):
+        self.over_context()
+        self.agent.messages.append({"role": "user", "content": "继续"})
+        cut = len(self.agent.messages) - 1
+        low, high = self.agent._case_tokens, core.CASE_TOKEN_BUDGET
+        while low < high:  # 刚好允许长请求的最小预算
+            self.agent.case_token_budget = (low + high) // 2
+            if self.agent._cached_summary_request(cut, 1024):
+                high = self.agent.case_token_budget
+            else:
+                low = self.agent.case_token_budget + 1
+        self.agent.case_token_budget = low - 1
+        self.assertIsNone(self.agent._cached_summary_request(cut, 1024))
+        self.agent.case_token_budget = low
+        long = self.agent._cached_summary_request(cut, 1024)
+        self.agent._case_tokens += self.agent._case_request_limit(long["messages"], long["tools"], 1)[0] + 1024
+        short = self.agent._sampled_summary_messages(self.agent.messages[1:cut], cut, 1024)
+        self.assertTrue(self.agent._leaves_room_for_answer(short, [], cut, 1024))
+
     def test_truncated_summary_is_discarded(self):
         self.over_context()
         self.agent.messages.append({"role": "user", "content": "继续"})

@@ -439,13 +439,21 @@ class Agent:
         return summary, False
 
     def _cached_summary_request(self, cut: int, max_summary: int) -> Optional[Dict]:
-        """沿用上次请求的工具和历史,只在末尾加压缩要求,输入大多按缓存价计费。用不上缓存或放不下时返回 None。"""
+        """沿用上次请求的工具和历史,只在末尾加压缩要求,输入大多按缓存价计费。
+
+        用不上缓存,或预算放不下它加上失败后改用的短请求时,返回 None。
+        """
         sent = getattr(self, "_last_sent", None)
         if not sent:
             return None
         request_tools, history = sent
         shared = min(len(history), cut)
         if shared < 2 or self.messages[:shared] != history[:shared]:
+            return None
+        fallback = self._sampled_summary_messages(self.messages[1:cut], cut, max_summary)
+        try:
+            reserve = self._case_request_limit(fallback, [], 1)[0] + max_summary
+        except PermissionError:
             return None
         # 不能用 tool_choice=none:DeepSeek 会把工具定义从输入里去掉,缓存从开头就断。
         ask = ("现在只做历史压缩:不要调用工具,也不要继续调查或回答问题。"
@@ -459,7 +467,7 @@ class Agent:
                     if excerpts else "")
             messages = [*self.messages[:cut], {"role": "user", "content": note + ask}]
             if ((budget > 0 and self._estimate_tokens(messages) > cap)
-                    or not self._leaves_room_for_answer(messages, request_tools, cut, max_summary)):
+                    or not self._leaves_room_for_answer(messages, request_tools, cut, max_summary, reserve)):
                 return None
             return messages
 
@@ -554,7 +562,7 @@ class Agent:
         return self._leaves_room_for_answer(request, [], cut, max_summary)
 
     def _leaves_room_for_answer(self, request: List[Dict], summary_tools: List[Dict],
-                                cut: int, max_summary: int) -> bool:
+                                cut: int, max_summary: int, reserve: int = 0) -> bool:
         request_tools = tools.schemas(strict=getattr(self, "strict_mode", False), pack=self._effective_pack())
         wanted = getattr(self, "max_response_tokens", MAX_RESPONSE_TOKENS)
         try:
@@ -562,7 +570,7 @@ class Agent:
                 [self.messages[0], *self.messages[cut:], {"role": "user", "content": _LAST_CALL_HINT}],
                 request_tools, wanted)
             # 摘要的输出计费一次,随后又作为下一次请求的输入;输入估算偏高,按两倍留。
-            needed = following + wanted + 3 * max_summary + SUMMARY_MESSAGE_CHARS  # 最初提问随摘要保留
+            needed = following + wanted + 3 * max_summary + SUMMARY_MESSAGE_CHARS + reserve  # 最初提问随摘要保留
             return self._case_request_limit(request, summary_tools, needed)[1] == needed
         except PermissionError:
             return False
