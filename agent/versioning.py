@@ -41,6 +41,7 @@ def agent_policy_version(limits: dict = None) -> str:
     md = (ROOT / "agent" / "prompts" / "system.md").read_text(encoding="utf-8")
     params = json.dumps({
         "TOOL_KEEP_TURNS": _core.TOOL_KEEP_TURNS,
+        "TRIM_BATCH_TOKENS": _core.TRIM_BATCH_TOKENS,
         "CHECKPOINT_EVERY": _core.CHECKPOINT_EVERY,
         "CONTEXT_EST_TOKEN_BUDGET": _core.CONTEXT_EST_TOKEN_BUDGET,
         "CASE_TOKEN_BUDGET": _core.CASE_TOKEN_BUDGET,

@@ -30,6 +30,7 @@ class CacheReasonTests(unittest.TestCase):
         for patch in (mock.patch.dict("os.environ", {"FK_TOOL_PACK": "analyst"}),
                       mock.patch("agent.llm.load_config", return_value={"model": "stub"}),
                       mock.patch("agent.llm.make_client", return_value=client),
+                      mock.patch.object(core, "TRIM_BATCH_TOKENS", -100),  # 占位符比这里的假结果长
                       mock.patch.object(core.tools, "dispatch", lambda name, args: {"ok": True})):
             patch.start()
             self.addCleanup(patch.stop)

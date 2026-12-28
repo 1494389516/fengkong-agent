@@ -22,6 +22,11 @@ def call(arguments, name="data_health_check"):
 
 
 class ModelOutputRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        patch = mock.patch.object(core, "TRIM_BATCH_TOKENS", 0)  # 攒批清理另测,见 test_cache_reuse
+        patch.start()
+        self.addCleanup(patch.stop)
+
     def ask(self, *replies, cfg=None, finishes=()):
         """Returns (answer, requests sent, tools executed, agent)."""
         requests, executed, replies = [], [], iter(replies)
