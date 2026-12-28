@@ -6,15 +6,19 @@ api_key 读取优先级:环境变量 DEEPSEEK_API_KEY > config.yaml 里的 api_k
 """
 import contextvars
 import ipaddress
+import json
 import os
 import random
 import threading
 import time
+from datetime import timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from urllib.parse import urlparse
 
 import yaml
 from openai import APIConnectionError, APIStatusError, APITimeoutError, OpenAI
+from openai.types.chat import ChatCompletion
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -95,27 +99,62 @@ def max_total_wait(cfg):
 def _run_with_deadline(call, seconds):
     # SDK 的超时只限制两次收到数据的间隔,服务端持续发保活空行时不会触发,所以在外层计时。
     outcome = {}
+    abandoned = threading.Event()
 
     def run():
         try:
-            outcome["value"] = call()
+            outcome["value"] = call(abandoned)
         except BaseException as exc:  # noqa: BLE001 交回调用线程抛出
             outcome["error"] = exc
 
-    worker = threading.Thread(target=contextvars.copy_context().run, args=(run,), daemon=True)
+    worker = threading.Thread(target=contextvars.copy_context().run, args=(run,),
+                              name="model-call", daemon=True)
     worker.start()
     worker.join(seconds)
     if "error" in outcome:
         raise outcome["error"]
     if "value" not in outcome:
+        abandoned.set()
         raise ModelWaitExceeded("模型在 %d 秒内没有返回" % round(seconds))
     return outcome["value"]
 
 
-def _retry_after(exc):
+def _request_once(client, request, abandoned):
+    """边收边查 abandoned:没人等了就关掉连接,不让线程和连接一直占着。"""
+    body = bytearray()
     try:
-        return max(0.0, float(exc.response.headers["retry-after"]))
-    except (AttributeError, KeyError, ValueError):
+        with client.chat.completions.with_streaming_response.create(**request) as response:
+            for chunk in response.iter_bytes():
+                if abandoned.is_set():
+                    raise ModelWaitExceeded("已放弃等待")
+                body += chunk
+    except Exception as exc:
+        # 收正文(含错误响应的正文)时 SDK 不转换底层 HTTP 库的异常;该库因 SDK 版本而异,按类名认。
+        names = {cls.__name__ for cls in type(exc).__mro__}
+        if "RequestError" not in names:
+            raise
+        if "TimeoutException" in names:
+            raise APITimeoutError(request=exc.request) from exc
+        raise APIConnectionError(request=exc.request) from exc
+    return ChatCompletion.construct(**json.loads(body))
+
+
+def _retry_after(exc):
+    """服务端要求的等待秒数;Retry-After 可以是秒数,也可以是 HTTP 日期。"""
+    response = getattr(exc, "response", None)
+    value = response.headers.get("retry-after") if response is not None else None
+    if not value:
+        return 0.0
+    try:
+        return max(0.0, float(value))
+    except ValueError:
+        pass
+    try:
+        date = parsedate_to_datetime(value)
+        if date.tzinfo is None:  # asctime 写法不带时区,HTTP 规定按 UTC
+            date = date.replace(tzinfo=timezone.utc)
+        return max(0.0, date.timestamp() - time.time())
+    except (TypeError, ValueError, OverflowError):
         return 0.0
 
 
@@ -135,7 +174,7 @@ def call_model(client, request, *, max_wait=120.0, on_notice=None):
     for attempt in range(retries + 1):
         try:
             return _run_with_deadline(
-                lambda: single.chat.completions.create(**request), max(0.0, deadline - time.monotonic()))
+                lambda abandoned: _request_once(single, request, abandoned), max(0.0, deadline - time.monotonic()))
         except (APIStatusError, APIConnectionError) as exc:
             delay = max(_retry_after(exc), min(0.5 * 2 ** attempt, 8.0) * random.uniform(0.75, 1))
             if attempt >= retries or not _transient(exc) or time.monotonic() + delay >= deadline:

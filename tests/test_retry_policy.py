@@ -2,10 +2,13 @@
 import contextlib
 import io
 import json
+import os
 import threading
 import time
 import unittest
+from email.utils import formatdate
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 from unittest import mock
 
 from agent import graph_risk, graph_worker, graph_worker_health, llm
@@ -20,6 +23,7 @@ COMPLETION = {"id": "a", "object": "chat.completion", "created": 1, "model": "m"
 class ModelCallTests(unittest.TestCase):
     def setUp(self):
         self.replies, self.requests, self.notices = [], 0, []
+        self.disconnected = threading.Event()
         case = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -27,16 +31,23 @@ class ModelCallTests(unittest.TestCase):
                 self.rfile.read(int(self.headers["Content-Length"]))
                 case.requests += 1
                 status, headers = case.replies.pop(0)
-                self.send_response(200 if status == "keepalive" else status)
+                self.send_response(status if isinstance(status, int) else 200)
                 self.send_header("Content-Type", "application/json")
                 for item in headers.items():
                     self.send_header(*item)
+                if status == "cut":
+                    self.send_header("Content-Length", "999")
                 self.end_headers()
+                if status == "stall" or "X-Stall" in headers:
+                    time.sleep(1)
                 with contextlib.suppress(OSError):
                     if status == "keepalive":
                         for _ in range(40):
-                            self.wfile.write(b"\n")
-                            self.wfile.flush()
+                            try:
+                                self.wfile.write(b"\n")
+                            except OSError:
+                                case.disconnected.set()
+                                raise
                             time.sleep(0.05)
                     self.wfile.write(json.dumps(COMPLETION).encode())
 
@@ -78,11 +89,27 @@ class ModelCallTests(unittest.TestCase):
         self.assertEqual(self.requests, 1)
 
     def test_server_wait_longer_than_the_budget_is_not_slept(self):
+        for value in ("60", formatdate(time.time() + 60, usegmt=True)):
+            started = time.monotonic()
+            with self.subTest(value=value), self.assertRaises(Exception) as caught:
+                self.call((429, {"Retry-After": value}), 200, max_wait=5)
+            self.assertLess(time.monotonic() - started, 3)
+            self.assertEqual(self.requests, 1)
+            self.assertIn("限流", llm.explain_model_error(caught.exception))
+
+    def test_server_wait_given_as_a_date_is_honoured(self):
         started = time.monotonic()
-        with self.assertRaises(Exception) as caught:
-            self.call((429, {"Retry-After": "60"}), 200, max_wait=5)
-        self.assertLess(time.monotonic() - started, 3)
-        self.assertIn("限流", llm.explain_model_error(caught.exception))
+        self.call((429, {"Retry-After": formatdate(time.time() + 3, usegmt=True)}), 200)
+        self.assertGreater(time.monotonic() - started, 1.5)
+        self.call((429, {"Retry-After": "soon"}), 200)
+
+    def test_retry_date_without_a_zone_is_utc(self):
+        self.addCleanup(time.tzset)
+        with mock.patch.dict(os.environ, {"TZ": "Asia/Shanghai"}):
+            time.tzset()
+            error = SimpleNamespace(response=SimpleNamespace(
+                headers={"retry-after": time.asctime(time.gmtime(time.time() + 60))}))
+            self.assertAlmostEqual(llm._retry_after(error), 60, delta=2)
 
     def test_keepalive_bytes_cannot_extend_the_total_wait(self):
         started = time.monotonic()
@@ -90,6 +117,17 @@ class ModelCallTests(unittest.TestCase):
             self.call("keepalive", max_wait=0.4)
         self.assertLess(time.monotonic() - started, 1.5)
         self.assertIn("超时", llm.explain_model_error(caught.exception))
+        time.sleep(0.3)
+        self.assertTrue(self.disconnected.is_set())
+        self.assertFalse([t for t in threading.enumerate() if t.name == "model-call"])
+
+    def test_connection_lost_or_stalled_mid_body_is_retried(self):
+        for broken, words in (("cut", "连不上"), ("stall", "超时"),
+                              ((503, {"Content-Length": "999"}), "连不上"), ((503, {"X-Stall": "1"}), "超时")):
+            with self.subTest(broken=broken):
+                self.notices.clear()
+                self.assertEqual(self.call(broken, 200, timeout=0.5).choices[0].message.content, "ok")
+                self.assertIn(words, self.notices[0])
 
     def test_total_wait_allows_one_full_request(self):
         self.assertEqual(llm.max_total_wait({}), 120)
