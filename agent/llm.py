@@ -120,20 +120,21 @@ def _run_with_deadline(call, seconds):
 
 def _request_once(client, request, abandoned):
     """边收边查 abandoned:没人等了就关掉连接,不让线程和连接一直占着。"""
-    with client.chat.completions.with_streaming_response.create(**request) as response:
-        body = bytearray()
-        try:
+    body = bytearray()
+    try:
+        with client.chat.completions.with_streaming_response.create(**request) as response:
             for chunk in response.iter_bytes():
                 if abandoned.is_set():
                     raise ModelWaitExceeded("已放弃等待")
                 body += chunk
-        except ModelWaitExceeded:
+    except Exception as exc:
+        # 收正文(含错误响应的正文)时 SDK 不转换底层 HTTP 库的异常;该库因 SDK 版本而异,按类名认。
+        names = {cls.__name__ for cls in type(exc).__mro__}
+        if "RequestError" not in names:
             raise
-        except Exception as exc:
-            # 收正文时 SDK 不转换底层 HTTP 库的异常。
-            if "Timeout" in type(exc).__name__:
-                raise APITimeoutError(request=response.http_request) from exc
-            raise APIConnectionError(request=response.http_request) from exc
+        if "TimeoutException" in names:
+            raise APITimeoutError(request=exc.request) from exc
+        raise APIConnectionError(request=exc.request) from exc
     return ChatCompletion.construct(**json.loads(body))
 
 

@@ -36,7 +36,7 @@ class ModelCallTests(unittest.TestCase):
                 if status == "cut":
                     self.send_header("Content-Length", "999")
                 self.end_headers()
-                if status == "stall":
+                if status == "stall" or "X-Stall" in headers:
                     time.sleep(1)
                 with contextlib.suppress(OSError):
                     if status == "keepalive":
@@ -112,7 +112,8 @@ class ModelCallTests(unittest.TestCase):
         self.assertFalse([t for t in threading.enumerate() if t.name == "model-call"])
 
     def test_connection_lost_or_stalled_mid_body_is_retried(self):
-        for broken, words in (("cut", "连不上"), ("stall", "超时")):
+        for broken, words in (("cut", "连不上"), ("stall", "超时"),
+                              ((503, {"Content-Length": "999"}), "连不上"), ((503, {"X-Stall": "1"}), "超时")):
             with self.subTest(broken=broken):
                 self.notices.clear()
                 self.assertEqual(self.call(broken, 200, timeout=0.5).choices[0].message.content, "ok")
