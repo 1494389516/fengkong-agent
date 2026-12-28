@@ -128,6 +128,11 @@ def _extract_usage(resp) -> Dict[str, int]:
     }
 
 
+def scope_identity(scope):
+    return (scope.principal, scope.tenant, scope.dataset, tuple(sorted(scope.capabilities)),
+            tuple(sorted(scope.levels)), scope.expires_at) if scope else None
+
+
 class Agent:
     def __init__(self):
         self._ask_lock = threading.Lock()
@@ -642,8 +647,7 @@ class Agent:
                 self.reset()
                 self._scope_identity = None
                 raise PermissionError("missing or expired request scope identity")
-        identity = (scope.principal, scope.tenant, scope.dataset,
-                    tuple(sorted(scope.capabilities)), tuple(sorted(scope.levels)), scope.expires_at) if scope else None
+        identity = scope_identity(scope)
         if getattr(self, "_scope_identity", None) != identity:
             self.reset()
         self._scope_identity = identity

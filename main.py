@@ -7,6 +7,10 @@
   /pending      查看 agent 提交的待审批处置(名单写入申请)
   /approve <id> 批准一条申请,写入名单库并记审计日志
   /deny <id>    驳回一条申请(同样留审计记录)
+  /history <uid> 查看某账号以往自动调查的结论和人工复核结果(只读)
+  /save         保存当前对话,之后每次回答自动更新;默认 7 天后删除
+  /resume [id]  列出或恢复保存的对话
+  /forget <id>  立即删除一份保存的对话
   exit / quit   退出(Ctrl-D 亦可)
 
 工具调用与每轮 token 用量会实时打印,便于观察 agent 的取证过程与上下文成本。
@@ -21,7 +25,9 @@ from pathlib import Path
 import time
 from contextlib import contextmanager
 
+from agent import sessions
 from agent.core import Agent
+from agent.investigation_memory import investigation_history
 from agent.tools import actions, schemas
 from agent.tools.datasource import data_dir
 
@@ -37,6 +43,60 @@ def _fmt_session_usage(agent):
     s = agent.session_usage
     return "  [session] API %d 次 · prompt %d · completion %d · 总 %d · 缓存命中率 %.0f%%" % (
         s["api_calls"], s["prompt"], s["completion"], s["total"], 100.0 * agent.cache_hit_rate())
+
+
+_VERDICTS = {"evidence_gap": "证据不足", "needs_review": "需要复核", "risk_supported": "支持有风险",
+             "benign_explanation_supported": "支持正常解释", "unknown": "无模型结论"}
+_REVIEWS = {"unreviewed": "未复核", "pending": "已复核,标签未到生效时间", "disputed": "复核有分歧",
+            "insufficient": "复核认为证据不足"}
+_LABELS = {"confirmed_risk": "人工确认有风险", "benign": "人工确认正常"}
+
+
+def _time(ts):
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts))
+
+
+def _show_history(uid):
+    entries = investigation_history(uid, limit=10)
+    if entries is None:
+        print("  [拒绝] 当前身份没有查看历史调查的权限(需要 cases.read)。")
+    elif not entries:
+        print("  [历史调查] %s 没有已结束的自动调查。" % uid)
+    else:
+        for e in entries:
+            print("  [历史调查] %s | 当时判定 %s | 模型建议:%s | %s%s" % (
+                _time(e["as_of"]), e["decision_action"], _VERDICTS[e["investigation_verdict"]],
+                _LABELS[e["human_verdict"]] if e["human_confirmed"] else _REVIEWS[e["review_status"]],
+                " | 已转人工" if e["investigation_status"] == "needs_human" else ""))
+        print("  历史结论仅供参考,不是当前证据。")
+
+
+def _session_command(agent, scope, saved, name, argument):
+    """执行 /save、/resume、/forget,返回当前绑定的存档。"""
+    if name == "/save":
+        target = saved or sessions.SavedSession.new(agent)
+        target.save(agent, scope)
+        print("  [已保存] %s,之后每次回答自动更新,%d 天未更新则删除。恢复:/resume %s" % (
+            target.id, sessions.ttl_days(), target.id))
+        return target
+    if name == "/forget":
+        if not argument:
+            raise ValueError("用法:/forget <id>,id 见 /resume")
+        sessions.forget(scope, argument)
+        print("  [已删除] %s" % argument)
+        return None if saved and saved.id == argument else saved
+    if argument:
+        if saved is None and len(agent.messages) > 1:
+            raise ValueError("当前对话还没保存,先 /save 或 /reset 再恢复")
+        saved = sessions.resume(agent, scope, argument)
+        print("  [已恢复] %s,可以继续提问。对话里的旧数据可能已变化,要最新结果请让它重新查询。" % argument)
+        return saved
+    items = sessions.available(scope)
+    for item in items:
+        print("  [可恢复] %s | %s | %s" % (item["id"], _time(item["saved_at"]), item["question"]))
+    if not items:
+        print("  没有保存的对话,/save 可保存当前对话。")
+    return saved
 
 
 @contextmanager
@@ -95,7 +155,13 @@ def _session(scope):
         agent.tool_pack, len(schemas(pack=agent.tool_pack)),
     ))
     print("命令:/reset 开新案例 · /pack <包> 切工具 · /pending 待审批 · /approve|/deny <id> 审批 · exit 退出。")
+    print("      /history <uid> 历史调查 · /save 保存对话 · /resume [id] 恢复 · /forget <id> 删除存档。")
     print("工具调用与 token 用量会实时打印。")
+    saved = None
+    try:
+        sessions.purge()
+    except (OSError, ValueError) as e:
+        print("  [错误] 清理过期对话失败:%s" % e)
     while True:
         try:
             user_input = input("\n> ").strip()
@@ -109,6 +175,7 @@ def _session(scope):
             break
         if low == "/reset":  # ③ 案例隔离
             agent.reset()
+            saved = None
             print("  [已重置] 开一个干净案例上下文;session token 计数保留。")
             continue
         if low == "/pack" or low.startswith("/pack "):
@@ -121,8 +188,28 @@ def _session(scope):
             except ValueError as e:
                 print("  [错误] %s" % e)
                 continue
+            saved = None
             print("  [工具包] %s · %d 个工具(已 reset 上下文,schema 前缀已变)" % (
                 info["pack"], info["tool_count"]))
+            continue
+        command, _, argument = user_input.partition(" ")
+        command, argument = command.lower(), argument.strip()
+        if command == "/history":
+            if not argument:
+                print("  用法:/history <uid>")
+                continue
+            try:
+                _show_history(argument)
+            except Exception as e:  # noqa: BLE001  存储不可用不该掀翻整个 CLI
+                print("  [错误] 读取历史调查失败:%s" % e)
+            continue
+        if command in ("/save", "/resume", "/forget"):
+            try:
+                saved = _session_command(agent, scope, saved, command, argument)
+            except (OSError, ValueError) as e:
+                if command == "/save":
+                    saved = None  # 原存档不能再写,下次 /save 另存一份
+                print("  [错误] %s" % e)
             continue
         if low == "/pending":
             try:
@@ -219,6 +306,12 @@ def _session(scope):
             print("\n  [错误] %s: %s" % (type(exc).__name__, exc))
             continue
         print("\n%s" % answer)
+        if saved:
+            try:
+                saved.save(agent, scope)
+            except (OSError, ValueError) as e:
+                saved = None
+                print("  [错误] 对话没有自动保存:%s" % e)
         print(_fmt_session_usage(agent))
 
 

@@ -160,6 +160,9 @@ python3 main.py
 |---|---|
 | `/reset` | 开始新案例 |
 | `/pack <name>` | 切换工具包 |
+| `/history <uid>` | 查看账号以往自动调查的结论和人工复核结果（只读） |
+| `/save` | 保存当前对话，之后每次回答自动更新，7 天未更新则过期 |
+| `/resume [id]`、`/forget <id>` | 列出或恢复、立即删除保存的对话 |
 | `/pending` | 查看待审批项 |
 | `/approve <id>`、`/deny <id>` | 批准或拒绝提案 |
 | `exit` | 退出 |
