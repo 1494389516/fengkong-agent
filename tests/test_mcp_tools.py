@@ -175,6 +175,13 @@ class McpToolsTest(unittest.TestCase):
         self.assertIn("重名", notes[1])
         self.assertEqual(len(notes), 2)
 
+    def test_object_arrays_follow_the_strict_schema_rules(self):
+        items = {"type": "object", "properties": {"ip": {"type": "string", "minLength": 1}}}
+        schema = mcp_tools._clean_schema({"type": "object", "properties": {
+            "items": {"type": "array", "items": items, "maxItems": 5}}})
+        self.assertEqual(tools._apply_strict_schema(schema)["properties"]["items"], {"type": "array", "items": {
+            "type": "object", "properties": {"ip": {"type": "string"}}, "required": ["ip"], "additionalProperties": False}})
+
     def test_writing_unknown_and_admin_tools_are_refused(self):
         notes = "\n".join(self.connect({"block_ip": spec(), "missing": spec(), "approve_case": spec()}))
         self.assertIn("只能接只读工具", notes)

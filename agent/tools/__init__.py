@@ -76,6 +76,8 @@ def _apply_strict_schema(schema: Dict[str, Any]) -> Dict[str, Any]:
         schema["properties"] = {k: _apply_strict_schema(v) for k, v in props.items()}
         schema["required"] = list(props.keys())
         schema["additionalProperties"] = False
+    elif schema.get("type") == "array" and isinstance(schema.get("items"), dict):
+        schema["items"] = _apply_strict_schema(schema["items"])
     return schema
 
 
