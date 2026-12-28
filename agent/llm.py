@@ -11,6 +11,7 @@ import os
 import random
 import threading
 import time
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -137,9 +138,18 @@ def _request_once(client, request, abandoned):
 
 
 def _retry_after(exc):
+    """服务端要求的等待秒数;Retry-After 可以是秒数,也可以是 HTTP 日期。"""
+    response = getattr(exc, "response", None)
+    value = response.headers.get("retry-after") if response is not None else None
+    if not value:
+        return 0.0
     try:
-        return max(0.0, float(exc.response.headers["retry-after"]))
-    except (AttributeError, KeyError, ValueError):
+        return max(0.0, float(value))
+    except ValueError:
+        pass
+    try:
+        return max(0.0, parsedate_to_datetime(value).timestamp() - time.time())
+    except (TypeError, ValueError, OverflowError):
         return 0.0
 
 

@@ -5,6 +5,7 @@ import json
 import threading
 import time
 import unittest
+from email.utils import formatdate
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
@@ -86,11 +87,19 @@ class ModelCallTests(unittest.TestCase):
         self.assertEqual(self.requests, 1)
 
     def test_server_wait_longer_than_the_budget_is_not_slept(self):
+        for value in ("60", formatdate(time.time() + 60, usegmt=True)):
+            started = time.monotonic()
+            with self.subTest(value=value), self.assertRaises(Exception) as caught:
+                self.call((429, {"Retry-After": value}), 200, max_wait=5)
+            self.assertLess(time.monotonic() - started, 3)
+            self.assertEqual(self.requests, 1)
+            self.assertIn("限流", llm.explain_model_error(caught.exception))
+
+    def test_server_wait_given_as_a_date_is_honoured(self):
         started = time.monotonic()
-        with self.assertRaises(Exception) as caught:
-            self.call((429, {"Retry-After": "60"}), 200, max_wait=5)
-        self.assertLess(time.monotonic() - started, 3)
-        self.assertIn("限流", llm.explain_model_error(caught.exception))
+        self.call((429, {"Retry-After": formatdate(time.time() + 3, usegmt=True)}), 200)
+        self.assertGreater(time.monotonic() - started, 1.5)
+        self.call((429, {"Retry-After": "soon"}), 200)
 
     def test_keepalive_bytes_cannot_extend_the_total_wait(self):
         started = time.monotonic()
