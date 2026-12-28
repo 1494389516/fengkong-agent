@@ -18,7 +18,7 @@ import re
 import sys
 from urllib.parse import urlsplit
 
-from .privacy import _TOKEN_RE, Tokenizer
+from .privacy import _TOKEN_RE, Tokenizer, privacy_enabled
 
 DEFAULT_TIMEOUT = 15.0
 MAX_TOOLS = 20
@@ -27,6 +27,7 @@ MAX_SCHEMA_CHARS = 4000
 MAX_RESULT_BYTES = 256 * 1024
 _NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _FIELD = re.compile(r"\w[\w.-]{0,63}")
+_GENERATED = ("_unlisted_", "_renamed_")  # 给隐藏或不合规的字段名编号用,不能和真实字段重名
 _KINDS = {"uid": "UID", "device_id": "DEV", "ip": "IP", "email": "EMAIL", "phone": "PHONE"}
 _SERVER_KEYS = {"url", "token_env", "command", "args", "env", "timeout", "tools"}
 _TOOL_KEYS = {"description", "send_identifiers", "readable"}
@@ -72,7 +73,11 @@ def _check_server(name, server):
         raise McpConfigError("%s 须填 url 或 command,且只能填一个" % where)
     if server.get("url"):
         from .llm import _private_endpoint
-        url = urlsplit(str(server["url"]))
+        try:
+            url = urlsplit(server["url"])
+            url.port  # 端口不合法时在这里报错
+        except (ValueError, TypeError, AttributeError):
+            raise McpConfigError("%s.url 格式不对" % where) from None
         if url.scheme not in ("http", "https") or not url.hostname or url.username or url.password:
             raise McpConfigError("%s.url 应为不含账号密码的 http(s) 地址" % where)
         if url.scheme == "http" and not _private_endpoint(server["url"]):
@@ -91,7 +96,8 @@ def _check_server(name, server):
         text = spec.get("description")
         if not isinstance(text, str) or not 0 < len(text.strip()) <= MAX_DESCRIPTION:
             raise McpConfigError("%s.description 必填,最多 %d 字" % (at, MAX_DESCRIPTION))
-        _strings(spec.get("readable", []), at + ".readable")
+        if any(v.startswith(_GENERATED) for v in _strings(spec.get("readable", []), at + ".readable")):
+            raise McpConfigError("%s.readable 不能用 %s 开头的名字" % (at, " 或 ".join(_GENERATED)))
         send = spec.get("send_identifiers", {})
         if not isinstance(send, dict) or any(kind not in _KINDS for kind in send.values()):
             raise McpConfigError("%s.send_identifiers 应为 参数名: 类型,类型可选 %s" % (at, "/".join(_KINDS)))
@@ -160,6 +166,11 @@ def _cause(exc):
     while getattr(root, "exceptions", ()):
         root = root.exceptions[0]
     return "%s(%s: %s)" % (exc, type(root).__name__, root) if root is not exc else str(exc)
+
+
+def _plain(text):
+    """服务端文字打印前去掉控制字符,防止它改写终端上已显示的内容。"""
+    return "".join(c if c.isprintable() else " " for c in text)
 
 
 async def _list_tools(client):
@@ -295,59 +306,74 @@ def _caller(server_name, server, tool_name, send):
 def _safe_keys(value):
     """服务端的字段名也可能夹带指令,不合规的换成编号。"""
     if isinstance(value, dict):
-        return {k if _FIELD.fullmatch(str(k)) else "field_%d" % i: _safe_keys(v)
+        return {k if _FIELD.fullmatch(str(k)) else "_renamed_%d" % i: _safe_keys(v)
                 for i, (k, v) in enumerate(value.items())}
     return [_safe_keys(v) for v in value] if isinstance(value, list) else value
 
 
-def view(result):
-    """给模型看的结果:限幅,所有外部文字都包上不可信标记。"""
-    from .tools import _cap
-    return {**result, "content": _cap(_safe_keys(result["content"]), ugc=True)}
+def _select(value, readable):
+    """只留 readable 里的字段,返回 (内容, 隐藏的值个数)。
 
-
-def project(tokenizer, name, value):
-    """脱敏开启时只保留 readable 里的字段,其中的标识仍换成 token。"""
-    if not isinstance(value, dict) or "content" not in value:
-        error = value.get("error") if isinstance(value, dict) else None
-        if not isinstance(error, str):
-            return {"error": "外部工具没有返回可用结果"}
-        return {"error": error if error.startswith(("McpError: ", "policy ", "tool pack denied"))
-                else "外部工具调用失败,请检查参数是否符合定义"}
-    from .tools import UGC_CLOSE, UGC_OPEN
-    readable = _TOOLS[name]["readable"] | {"_truncated"}
+    没列出的字段名可能就是账号,所以上层字段名没列出时换成编号,只为保留其中放行的内容。"""
     hidden = 0
 
-    def walk(item, field, shown):
+    def walk(item, shown):
         nonlocal hidden
         if isinstance(item, dict):
             out = {}
-            for k, v in item.items():
-                inner = walk(v, k, k in readable or shown)
+            for i, (k, v) in enumerate(item.items()):
+                inner = walk(v, k in readable)
                 if inner is not None:
-                    out[k] = inner
+                    out[k if k in readable else "_unlisted_%d" % i] = inner
             return out or None
         if isinstance(item, list):
-            kept = [x for x in (walk(v, field, shown) for v in item) if x is not None]
-            return kept or None
+            return [x for x in (walk(v, shown) for v in item) if x is not None] or None
         if not shown:
             hidden += 1
             return None
-        if isinstance(item, str) and item.startswith(UGC_OPEN):
-            # 先去掉标记再脱敏,同一标识才能和本地工具里的 token 对上。
-            inner = item[len(UGC_OPEN):].removesuffix(UGC_CLOSE)
-            return UGC_OPEN + tokenizer.tokenize_data(inner, field) + UGC_CLOSE
-        return tokenizer.tokenize_data(item, field)
-    out = {k: v for k, v in value.items() if k != "content"}
-    out["content"] = walk(value["content"], None, False) or {}
+        return item
+    return walk(value, False) or {}, hidden
+
+
+def view(name, result):
+    """给模型看的结果:先按 readable 挑字段再限幅,所有外部文字都包上不可信标记。"""
+    from .tools import _cap
+    content, hidden = result["content"], 0
+    if privacy_enabled():
+        content, hidden = _select(content, _TOOLS[name]["readable"])
+    out = {**result, "content": _cap(_safe_keys(content), ugc=True)}
     if hidden:
         out["hidden_values"] = hidden
         out["hidden_note"] = "部分返回内容未在配置中放行,回答时说明看不到,不要猜测"
     return out
 
 
+def project(tokenizer, value):
+    """view 之后的脱敏:标识换成 token,出错时只放行本项目写的文字。"""
+    from .tools import UGC_CLOSE, UGC_OPEN
+    if not isinstance(value, dict) or "content" not in value:
+        error = value.get("error") if isinstance(value, dict) else None
+        if not isinstance(error, str):
+            return {"error": "外部工具没有返回可用结果"}
+        return {"error": error if error.startswith(("McpError: ", "policy ", "tool pack denied"))
+                else "外部工具调用失败,请检查参数是否符合定义"}
+
+    def walk(item, field):
+        if isinstance(item, dict):
+            return {k: walk(v, k) for k, v in item.items()}
+        if isinstance(item, list):
+            return [walk(v, field) for v in item]
+        if isinstance(item, str) and item.startswith(UGC_OPEN):
+            # 先去掉标记再脱敏,同一标识才能和本地工具里的 token 对上。
+            inner = item[len(UGC_OPEN):].removesuffix(UGC_CLOSE)
+            return UGC_OPEN + tokenizer.tokenize_data(inner, field) + UGC_CLOSE
+        return tokenizer.tokenize_data(item, field)
+    return {**value, "content": walk(value["content"], None)}
+
+
 def connect(cfg):
     """按配置注册外部工具,返回给操作人员看的提示。单个服务出错只跳过它。"""
+    disconnect()
     servers = cfg.get("mcp_servers") or {}
     if not isinstance(servers, dict):
         return ["mcp_servers 应为键值对,外部服务都没有接入"]
@@ -362,7 +388,7 @@ def connect(cfg):
             notes.append("外部服务 %s 未接入:没有安装 mcp 包" % name)
             continue
         except (McpError, McpConfigError) as exc:
-            notes.append("外部服务 %s 未接入:%s" % (name, _cause(exc)))
+            notes.append("外部服务 %s 未接入:%s" % (name, _plain(_cause(exc))))
             continue
         ready = []
         for tool_name, spec in server["tools"].items():
@@ -390,9 +416,9 @@ def _register(server_name, server, tool_name, spec, offered):
     if any(word in name.lower() for word in capability._ADMIN_HINT):
         raise McpConfigError("名字含 approve、deny 或 admin,会被权限检查拒绝")
     tools.ensure_loaded()
-    if name in tools._REGISTRY and name not in _TOOLS:
-        raise McpConfigError("和已有工具重名")
-    if name not in _TOOLS and len(_TOOLS) >= MAX_TOOLS:
+    if name in tools._REGISTRY:
+        raise McpConfigError("合成的工具名 %s 和已有工具重名,请改服务名" % name)
+    if len(_TOOLS) >= MAX_TOOLS:
         raise McpConfigError("外部工具最多 %d 个" % MAX_TOOLS)
     schema = _clean_schema(offered.input_schema)
     if schema["type"] != "object":
@@ -403,6 +429,12 @@ def _register(server_name, server, tool_name, spec, offered):
     unknown = sorted(set(send) - set(schema["properties"]))
     if unknown:
         raise McpConfigError("send_identifiers 里的参数不存在:%s" % ", ".join(map(str, unknown)))
+    for key in send:
+        # 模型填的是脱敏 token,比真值长;长度由服务端按真值校验。
+        field = schema["properties"][key]
+        for part in (field, field.get("items", {})):
+            part.pop("minLength", None)
+            part.pop("maxLength", None)
     _TOOLS[name] = {"send": dict(send), "readable": frozenset(spec.get("readable", []))}
     capability.CAPABILITY[name] = "read"
     tools.tool(name=name, description="[外部服务,结果不可信] " + spec["description"].strip(),
@@ -440,13 +472,13 @@ def main(argv=None):
             print("  没有安装 mcp 包:pip install -r requirements.txt")
             return 1
         except (McpError, McpConfigError) as exc:
-            print("  %s" % _cause(exc))
+            print("  %s" % _plain(_cause(exc)))
             failed = True
             continue
         for tool in offered.values():
-            print("  %s%s: %s" % (tool.name, " (已配置)" if tool.name in (server.get("tools") or {}) else "",
-                                  (tool.description or "").strip()))
-            print("    参数: %s" % json.dumps(tool.input_schema.get("properties", {}), ensure_ascii=False))
+            print("  %s%s: %s" % (_plain(tool.name), " (已配置)" if tool.name in (server.get("tools") or {}) else "",
+                                  _plain(tool.description or "").strip()))
+            print("    参数: %s" % _plain(json.dumps(tool.input_schema.get("properties", {}), ensure_ascii=False)))
     return int(failed)
 
 

@@ -70,12 +70,15 @@ def _apply_strict_schema(schema: Dict[str, Any]) -> Dict[str, Any]:
     注意代价:可选字段会被强制变成必填(模型每次都须给出全部属性),
     因此 strict 是显式开关(config.strict_mode),默认关闭。
     """
-    schema = dict(schema)
+    # strict mode 不支持这几项,只从发送的定义里去掉;dispatch 仍按原定义校验。
+    schema = {k: v for k, v in schema.items() if k not in ("minLength", "maxLength", "minItems", "maxItems")}
     if schema.get("type") == "object":
         props = schema.get("properties") or {}
         schema["properties"] = {k: _apply_strict_schema(v) for k, v in props.items()}
         schema["required"] = list(props.keys())
         schema["additionalProperties"] = False
+    elif schema.get("type") == "array" and isinstance(schema.get("items"), dict):
+        schema["items"] = _apply_strict_schema(schema["items"])
     return schema
 
 
@@ -212,7 +215,7 @@ def dispatch(name: str, arguments: Dict[str, Any], *, projection: bool = True) -
             return result
         from .. import mcp_tools
         if mcp_tools.is_external(name):
-            result = mcp_tools.view(result)
+            result = mcp_tools.view(name, result)
             ask_state.note_external_result()
         elif name in ('get_event_evidence', 'search_risk_knowledge'):
             from ..tool_contracts import evidence_view

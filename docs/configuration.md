@@ -92,7 +92,7 @@ Agent 的 token 预算可在 `config.yaml` 调整，按 `reset()` 划分案例�
 ```yaml
 mcp_servers:
   threat_intel:
-    url: https://mcp.example.com/mcp     # 公网地址必须用 https
+    url: https://mcp.example.com/mcp     # 公网地址必须用 https；内网 http 不加密，带令牌时建议也用 https
     token_env: THREAT_INTEL_TOKEN        # 可选，从这个环境变量读 Bearer 令牌
   tickets:
     command: python                      # 本地命令行方式
@@ -117,7 +117,7 @@ python -m agent.mcp_tools                # 需要 DEEPSEEK_API_KEY，不会调�
 
 - **只接只读工具：** 是否只读由配置人确认；服务声明会修改数据的工具拒绝接入。
 - **标识默认不外传：** 参数里有账号、设备号、IP、邮箱、手机号或脱敏占位符时不发送，除非 `send_identifiers` 放行了该参数的这一类标识。人名等没有固定格式的内容识别不出来，不要接入要求填写这类内容的工具。
-- **返回内容默认不给模型：** 脱敏开启时，模型只能看到 `readable` 里的字段，其中的标识仍会脱敏。`readable` 填的是对象时，它下面的字段都会放行。
+- **返回内容默认不给模型：** 脱敏开启时，模型只能看到 `readable` 里的字段，其中的标识仍会脱敏。每一层要看的字段都要列出；没列出的上层字段，名字会换成编号。
 - **不可信：** 外部结果标为不可信。读过外部结果的那一轮不能提交提案，用户看过回答后可以另发消息要求提交。
 - **故障：** 超时、断线或报错时告诉模型没有查到，不自动重试，其他工具不受影响。启动时连不上的服务会跳过并提示原因，修好后需重启 Agent。
 
