@@ -43,10 +43,11 @@ FK_PRIVACY=0 python3 main.py
 
 - `POST /decide`：执行风险判定，事件必须含唯一 `event_id`；
 - `GET /health`：存活探针。非 scoped 模式下 readiness 返回 not_checked，完整就绪检查使用 production_readiness_check 工具；
+- `GET /ready`：就绪探针。逐个租户检查凭证是否过期、在线库能否连接且可写、策略包能否验签，任一失败返回 503。只有部分租户的凭证过期时仍返回 200，`credentials` 显示 `partly_expired`。策略包损坏但能用上一个有效版本时仍返回 200，`runtime_bundle` 显示 `last_known_good`。结果缓存 2 秒，失败原因只写服务日志；
 - `GET /brief`：获取值班摘要。
 
 `/brief` 与 `/decide` 须带 `Authorization: Bearer $FK_SERVE_TOKEN`；
-`/health` 用于存活探针，保持匿名。网关注入 `X-Operator` 时须同时
+`/health` 和 `/ready` 保持匿名。网关注入 `X-Operator` 时须同时
 按 `timestamp\noperator\nmethod\npath` 用 `FK_OPERATOR_HMAC_SECRET` 生成
 SHA-256 HMAC 签名。
 在线事件的 `ts` 默认只允许最多延迟 300 秒、超前 30 秒；判定时序特征

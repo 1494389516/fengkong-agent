@@ -127,7 +127,9 @@ class PostgresConnection:
             except BaseException:
                 raw.close()
                 raise
-        self.raw = psycopg.connect(self._url, autocommit=True, connect_timeout=10)
+        # Without these, a vanished server blocks a request for many minutes.
+        self.raw = psycopg.connect(self._url, autocommit=True, connect_timeout=10, keepalives_idle=5,
+                                   keepalives_interval=5, keepalives_count=2, tcp_user_timeout=10000)
         try:
             self.raw.execute(sql.SQL('SET search_path TO {}, pg_catalog').format(sql.Identifier(self.schema)))
             self.raw.execute("SET lock_timeout = '10s'")

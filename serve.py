@@ -22,6 +22,7 @@ import logging
 import math
 import os
 import re
+import signal
 import socket
 import threading
 import time
@@ -40,6 +41,7 @@ EVENT_MAX_AGE_SECONDS = 300.0
 EVENT_MAX_FUTURE_SECONDS = 30.0
 EVENT_TYPES = {"login", "coupon_claim", "order"}
 MAX_CONCURRENCY = 64
+DRAIN_SECONDS = 8.0  # docker stop 默认 10 秒后强杀
 logger = logging.getLogger("serve")
 
 
@@ -64,8 +66,20 @@ class BoundedThreadingHTTPServer(ThreadingHTTPServer):
     request_queue_size = 128
 
     def __init__(self, server_address, RequestHandlerClass, max_concurrency: int = MAX_CONCURRENCY):
+        self._stopping = False
         self._sem = threading.BoundedSemaphore(max(1, int(max_concurrency)))
         super().__init__(server_address, RequestHandlerClass)
+
+    def shutdown(self) -> None:
+        self._stopping = True  # 名额占满时主循环卡在 process_request 里,也要能退出
+        super().shutdown()
+
+    def drain(self, timeout: float) -> None:
+        """停止接收后等已开始的请求做完,最多等 timeout 秒。"""
+        deadline = time.monotonic() + timeout
+        for _ in range(self._sem._initial_value):
+            if not self._sem.acquire(timeout=max(0.0, deadline - time.monotonic())):
+                return
 
     def process_request_thread(self, request, client_address):
         try:
@@ -74,7 +88,10 @@ class BoundedThreadingHTTPServer(ThreadingHTTPServer):
             self._sem.release()
 
     def process_request(self, request, client_address):
-        self._sem.acquire()
+        while not self._sem.acquire(timeout=0.5):
+            if self._stopping:
+                self.shutdown_request(request)
+                return
         try:
             super().process_request(request, client_address)
         except BaseException:
@@ -343,6 +360,15 @@ class Handler(BaseHTTPRequestHandler):
         return False
 
     def do_GET(self):
+        try:
+            self._get()
+        except ConnectionError:
+            raise
+        except Exception:
+            logger.exception("Unhandled error on GET %s", urlsplit(self.path).path)
+            self._json(500, {"error": "internal_error"})
+
+    def _get(self):
         req_path = urlsplit(self.path).path
         if req_path == "/cases" or req_path.startswith("/evidence/"):
             if not self._require_auth():
@@ -371,6 +397,10 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, {"ok": True, "policy_version": active_policy()["_version"],
                              "engine": engine_status()["mode"],
                              "readiness": "not_checked"})
+        elif req_path == "/ready":
+            from agent.service_ready import readiness
+            ready, checks = readiness()
+            self._json(200 if ready else 503, {"ready": ready, "checks": checks})
         elif req_path == "/brief":
             if not self._require_auth():
                 return
@@ -386,7 +416,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._json(200, daily_brief())
         else:
-            self._json(404, {"error": "unknown path,可用: GET /health /brief /cases /evidence/{id}, POST /decide /decisions /reports /attestation/challenge /attestation/enroll"})
+            self._json(404, {"error": "unknown path,可用: GET /health /ready /brief /cases /evidence/{id}, POST /decide /decisions /reports /attestation/challenge /attestation/enroll"})
 
     def do_POST(self):
         req_path = urlsplit(self.path).path
@@ -530,8 +560,12 @@ def main() -> None:
     if not write_queue.enabled() and not postgres():
         print("未安装 Rust 并发扩展(native/),并发写入不排队,高并发时延迟会明显升高")
     srv = BoundedThreadingHTTPServer((args.host, args.port), Handler, max_concurrency=max_conc)
-    print("决策服务就绪 http://%s:%d  (POST /decide /decisions /reports /attestation/*, GET /health /brief /cases /evidence/{id})" % (args.host, args.port))
+    print("决策服务就绪 http://%s:%d  (POST /decide /decisions /reports /attestation/*, GET /health /ready /brief /cases /evidence/{id})" % (args.host, args.port))
+    # shutdown() 要等 serve_forever 退出,不能在它所在的主线程里直接调用。
+    signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=srv.shutdown, daemon=True).start())
     srv.serve_forever()
+    srv.server_close()
+    srv.drain(DRAIN_SECONDS)
 
 
 if __name__ == "__main__":
