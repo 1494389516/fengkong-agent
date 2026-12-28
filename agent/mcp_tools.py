@@ -18,7 +18,7 @@ import re
 import sys
 from urllib.parse import urlsplit
 
-from .privacy import _TOKEN_RE, Tokenizer
+from .privacy import _TOKEN_RE, Tokenizer, privacy_enabled
 
 DEFAULT_TIMEOUT = 15.0
 MAX_TOOLS = 20
@@ -300,50 +300,64 @@ def _safe_keys(value):
     return [_safe_keys(v) for v in value] if isinstance(value, list) else value
 
 
-def view(result):
-    """给模型看的结果:限幅,所有外部文字都包上不可信标记。"""
+def _select(value, readable):
+    """只留 readable 里的字段,返回 (内容, 隐藏的值个数)。
+
+    没列出的字段名可能就是账号,所以上层字段名没列出时换成编号,只为保留其中放行的内容。"""
+    hidden = 0
+
+    def walk(item, shown):
+        nonlocal hidden
+        if isinstance(item, dict):
+            out = {}
+            for i, (k, v) in enumerate(item.items()):
+                inner = walk(v, k in readable)
+                if inner is not None:
+                    out[k if k in readable else "field_%d" % i] = inner
+            return out or None
+        if isinstance(item, list):
+            return [x for x in (walk(v, shown) for v in item) if x is not None] or None
+        if not shown:
+            hidden += 1
+            return None
+        return item
+    return walk(value, False) or {}, hidden
+
+
+def view(name, result):
+    """给模型看的结果:先按 readable 挑字段再限幅,所有外部文字都包上不可信标记。"""
     from .tools import _cap
-    return {**result, "content": _cap(_safe_keys(result["content"]), ugc=True)}
+    content, hidden = result["content"], 0
+    if privacy_enabled():
+        content, hidden = _select(content, _TOOLS[name]["readable"])
+    out = {**result, "content": _cap(_safe_keys(content), ugc=True)}
+    if hidden:
+        out["hidden_values"] = hidden
+        out["hidden_note"] = "部分返回内容未在配置中放行,回答时说明看不到,不要猜测"
+    return out
 
 
-def project(tokenizer, name, value):
-    """脱敏开启时只保留 readable 里的字段,其中的标识仍换成 token。"""
+def project(tokenizer, value):
+    """view 之后的脱敏:标识换成 token,出错时只放行本项目写的文字。"""
+    from .tools import UGC_CLOSE, UGC_OPEN
     if not isinstance(value, dict) or "content" not in value:
         error = value.get("error") if isinstance(value, dict) else None
         if not isinstance(error, str):
             return {"error": "外部工具没有返回可用结果"}
         return {"error": error if error.startswith(("McpError: ", "policy ", "tool pack denied"))
                 else "外部工具调用失败,请检查参数是否符合定义"}
-    from .tools import UGC_CLOSE, UGC_OPEN
-    readable = _TOOLS[name]["readable"] | {"_truncated"}
-    hidden = 0
 
-    def walk(item, field, shown):
-        nonlocal hidden
+    def walk(item, field):
         if isinstance(item, dict):
-            out = {}
-            for k, v in item.items():
-                inner = walk(v, k, k in readable or shown)
-                if inner is not None:
-                    out[k] = inner
-            return out or None
+            return {k: walk(v, k) for k, v in item.items()}
         if isinstance(item, list):
-            kept = [x for x in (walk(v, field, shown) for v in item) if x is not None]
-            return kept or None
-        if not shown:
-            hidden += 1
-            return None
+            return [walk(v, field) for v in item]
         if isinstance(item, str) and item.startswith(UGC_OPEN):
             # 先去掉标记再脱敏,同一标识才能和本地工具里的 token 对上。
             inner = item[len(UGC_OPEN):].removesuffix(UGC_CLOSE)
             return UGC_OPEN + tokenizer.tokenize_data(inner, field) + UGC_CLOSE
         return tokenizer.tokenize_data(item, field)
-    out = {k: v for k, v in value.items() if k != "content"}
-    out["content"] = walk(value["content"], None, False) or {}
-    if hidden:
-        out["hidden_values"] = hidden
-        out["hidden_note"] = "部分返回内容未在配置中放行,回答时说明看不到,不要猜测"
-    return out
+    return {**value, "content": walk(value["content"], None)}
 
 
 def connect(cfg):

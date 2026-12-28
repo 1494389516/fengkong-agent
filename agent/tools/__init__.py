@@ -212,7 +212,7 @@ def dispatch(name: str, arguments: Dict[str, Any], *, projection: bool = True) -
             return result
         from .. import mcp_tools
         if mcp_tools.is_external(name):
-            result = mcp_tools.view(result)
+            result = mcp_tools.view(name, result)
             ask_state.note_external_result()
         elif name in ('get_event_evidence', 'search_risk_knowledge'):
             from ..tool_contracts import evidence_view
