@@ -289,6 +289,12 @@ class SavedSessionTests(unittest.TestCase):
         sessions.resume(other, self.scope, session.id)
         self.assertEqual(other._tok.detokenize(agent._tok._fwd[uid]), uid)
 
+    def test_dataset_without_events_can_still_resume(self):
+        _, session = self.saved()
+        (self.data / "events_sample.json").unlink()
+        self.assertIn("u_1002", sessions.available(self.scope)[0]["question"])
+        sessions.resume(Agent(), self.scope, session.id)
+
     def test_only_the_same_owner_with_enough_permission_can_resume(self):
         _, session = self.saved()
         stranger = self.make_scope("someone-else")

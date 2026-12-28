@@ -142,8 +142,12 @@ def available(scope):
 
 def _local_identifiers():
     accounts = load_accounts()
+    try:
+        events = load_events()
+    except FileNotFoundError:
+        events = []  # 没有事件数据也能恢复,只是少还原一些标识符
     found = {("UID", uid) for uid in accounts}
-    for row in (*accounts.values(), *load_events()):
+    for row in (*accounts.values(), *events):
         for prefix, keys in (("UID", ("uid",)), ("DEV", ("device_id", "register_device")),
                              ("IP", ("ip", "register_ip"))):
             found.update((prefix, str(row[key])) for key in keys if row.get(key))
