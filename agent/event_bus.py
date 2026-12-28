@@ -27,6 +27,11 @@ def _lease_window(lease_seconds, now=None):
         raise ValueError("lease value out of range") from exc
 
 
+def _retry_at(retry_delay):
+    """A future lease_until without a lease_token marks an event waiting for its next attempt."""
+    return None if retry_delay==0 else _lease_window(retry_delay)[1]
+
+
 @dataclass(frozen=True)
 class Event:
     event_id: str
@@ -189,9 +194,11 @@ class LocalEventBus:
         finally:
             db.close()
 
-    def fail(self, event_id, lease_token, error, *, max_attempts=5):
+    def fail(self, event_id, lease_token, error, *, max_attempts=5, retry_delay=0):
+        """Release the claim; retry_delay keeps the event unclaimable for that many seconds."""
         if not lease_token:
             raise ValueError("lease_token required")
+        retry_at=_retry_at(retry_delay)
         db=connect()
         try:
             self._ensure(db)
@@ -202,9 +209,9 @@ class LocalEventBus:
                 return False
             exhausted=int(row[0])>=max_attempts
             changed=db.execute("""UPDATE integration_events
-                SET published=?,lease_token=NULL,lease_until=NULL,last_error=?
+                SET published=?,lease_token=NULL,lease_until=?,last_error=?
                 WHERE event_id=? AND published=0 AND lease_token=? AND lease_until>?""",
-                (-1 if exhausted else 0,str(error)[:1000],event_id,lease_token,time.time())).rowcount
+                (-1 if exhausted else 0,None if exhausted else retry_at,str(error)[:1000],event_id,lease_token,time.time())).rowcount
             db.commit()
             return changed==1
         finally:
@@ -239,20 +246,22 @@ class LocalEventBus:
                 if not isinstance(topic,str) or not topic:
                     raise ValueError("topic must be a non-empty string")
                 where=" AND topic=?";params.append(topic)
-            pending,leased,oldest,max_attempts=db.execute("""
+            pending,leased,retrying,oldest,max_attempts=db.execute("""
                 SELECT COUNT(*),
-                       COALESCE(SUM(CASE WHEN lease_until>? THEN 1 ELSE 0 END),0),
+                       COALESCE(SUM(CASE WHEN lease_until>? AND lease_token IS NOT NULL THEN 1 ELSE 0 END),0),
+                       COALESCE(SUM(CASE WHEN lease_until>? AND lease_token IS NULL THEN 1 ELSE 0 END),0),
                        MIN(created_at),COALESCE(MAX(attempts),0)
                 FROM integration_events WHERE published=0"""+where,
-                [anchor,*params]).fetchone()
+                [anchor,anchor,*params]).fetchone()
             dead=db.execute("SELECT COUNT(*) FROM integration_events WHERE published=-1"+where,
                             params).fetchone()[0]
-            ready=pending-leased
+            ready=pending-leased-retrying
             return {
                 "topic":topic,
                 "pending":pending,
                 "ready":ready,
                 "leased":leased,
+                "retrying":retrying,
                 "dead_letters":dead,
                 "oldest_pending_age_seconds":
                     (max(0.0,anchor-oldest) if oldest is not None else 0.0),
@@ -278,6 +287,31 @@ class LocalEventBus:
         finally:
             db.close()
 
+    def requeue_dead_letters(self, topic, *, limit=100):
+        """Give the oldest dead letters a fresh attempt budget. Returns the event ids."""
+        self._validate_limit(limit)
+        if not isinstance(topic,str) or not topic:
+            raise ValueError("topic must be a non-empty string")
+        grouped=isinstance(self,ConsumerGroupBus)
+        table='integration_receipts' if grouped else 'integration_events'
+        group_filter=' AND consumer_group=?' if grouped else ''
+        group=(self.group,) if grouped else ()
+        dead=[item["event"].event_id for item in self.dead_letters(limit=limit,topic=topic)]
+        db=connect()
+        try:
+            self._ensure(db);db.commit();begin_write(db, serialized=False)
+            requeued=[]
+            for event_id in dead:
+                if db.execute('UPDATE '+table+' SET published=0,attempts=0,lease_token=NULL,lease_until=NULL '
+                              'WHERE event_id=? AND published=-1'+group_filter,(event_id,*group)).rowcount:
+                    requeued.append(event_id)
+            db.commit()
+            return requeued
+        except BaseException:
+            db.rollback()
+            raise
+        finally:
+            db.close()
 
 
 class ConsumerGroupBus(LocalEventBus):
@@ -338,18 +372,19 @@ class ConsumerGroupBus(LocalEventBus):
     def acknowledge(self,event_id,lease_token):
         return self._complete(event_id,lease_token,None,5)
 
-    def fail(self,event_id,lease_token,error,*,max_attempts=5):
-        return self._complete(event_id,lease_token,str(error)[:1000],max_attempts)
+    def fail(self,event_id,lease_token,error,*,max_attempts=5,retry_delay=0):
+        return self._complete(event_id,lease_token,str(error)[:1000],max_attempts,_retry_at(retry_delay))
 
-    def _complete(self,event_id,token,error,max_attempts):
+    def _complete(self,event_id,token,error,max_attempts,retry_at=None):
         if not token:raise ValueError('lease token required')
         db=connect()
         try:
             self._ensure(db)
             changed=db.execute('UPDATE integration_receipts SET published=CASE WHEN CAST(? AS TEXT) IS NULL THEN 1 '
-                'WHEN attempts>=? THEN -1 ELSE 0 END,lease_token=NULL,lease_until=NULL,last_error=? '
+                'WHEN attempts>=? THEN -1 ELSE 0 END,lease_token=NULL,'
+                'lease_until=CASE WHEN attempts>=? THEN NULL ELSE CAST(? AS DOUBLE PRECISION) END,last_error=? '
                 'WHERE consumer_group=? AND event_id=? AND lease_token=? AND lease_until>? AND published=0',
-                (error,max_attempts,error,self.group,event_id,token,time.time())).rowcount
+                (error,max_attempts,max_attempts,retry_at,error,self.group,event_id,token,time.time())).rowcount
             db.commit();return changed==1
         finally:db.close()
 
@@ -358,7 +393,7 @@ class ConsumerGroupBus(LocalEventBus):
         try:
             self._ensure(db)
             query=('SELECT e.event_id,e.topic,e.event_key,e.payload,e.created_at,COALESCE(r.published,0),'
-                   'COALESCE(r.attempts,0),r.lease_until,r.last_error FROM integration_events e '
+                   'COALESCE(r.attempts,0),r.lease_until,r.last_error,r.lease_token FROM integration_events e '
                    'LEFT JOIN integration_receipts r ON r.event_id=e.event_id AND r.consumer_group=?')
             args=[self.group]
             if topic is not None:query+=' WHERE e.topic=?';args.append(topic)
@@ -377,9 +412,10 @@ class ConsumerGroupBus(LocalEventBus):
     def stats(self,*,topic=None,now=None):
         anchor=time.time() if now is None else now
         rows=self._view(topic);pending=[r for r in rows if r[5]==0]
-        leased=sum((r[7] or 0)>anchor for r in pending)
+        held=[r[9] is not None for r in pending if (r[7] or 0)>anchor]
+        leased=sum(held);retrying=len(held)-leased
         return {'consumer_group':self.group,'topic':topic,'pending':len(pending),'leased':leased,
-                'ready':len(pending)-leased,'dead_letters':sum(r[5]==-1 for r in rows),
+                'retrying':retrying,'ready':len(pending)-len(held),'dead_letters':sum(r[5]==-1 for r in rows),
                 'oldest_pending_age_seconds':max(0,anchor-min((r[4] for r in pending),default=anchor)),
                 'max_attempts':max((r[6] for r in pending),default=0)}
 
