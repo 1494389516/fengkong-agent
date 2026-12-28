@@ -72,7 +72,11 @@ def _check_server(name, server):
         raise McpConfigError("%s 须填 url 或 command,且只能填一个" % where)
     if server.get("url"):
         from .llm import _private_endpoint
-        url = urlsplit(str(server["url"]))
+        try:
+            url = urlsplit(server["url"])
+            url.port  # 端口不合法时在这里报错
+        except (ValueError, TypeError, AttributeError):
+            raise McpConfigError("%s.url 格式不对" % where) from None
         if url.scheme not in ("http", "https") or not url.hostname or url.username or url.password:
             raise McpConfigError("%s.url 应为不含账号密码的 http(s) 地址" % where)
         if url.scheme == "http" and not _private_endpoint(server["url"]):

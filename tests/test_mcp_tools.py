@@ -239,6 +239,9 @@ class McpToolsTest(unittest.TestCase):
     def test_bad_configuration_is_explained_and_skipped(self):
         for server, words in (
                 ({"url": "http://example.com/mcp", "tools": {"a": spec()}}, "必须用 https"),
+                ({"url": "https://[::1/mcp"}, "格式不对"),
+                ({"url": "https://a.example:port/mcp"}, "格式不对"),
+                ({"url": 8000}, "格式不对"),
                 ({"url": "https://a.example/mcp", "command": "x"}, "只能填一个"),
                 (self.stdio({}), "没有列出 tools"),
                 (self.stdio({"a": {}}), "description 必填"),
