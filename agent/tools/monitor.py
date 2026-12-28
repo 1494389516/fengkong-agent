@@ -24,7 +24,7 @@ from collections import defaultdict
 
 from . import tool
 from .blacklist import blacklist_query
-from .datasource import load_events
+from .datasource import distinct_values, load_events
 from .intel import device_risk_flags, geo_jumps
 from .policy import active_policy
 
@@ -76,7 +76,7 @@ def account_monitor(uid: str, window_seconds: int = 300):
         signals = []
         if len(evs) >= p["monitor_burst_min"]:
             signals.append("burst")
-        if len({e["ip"] for e in evs}) >= p["monitor_ip_churn_min"]:
+        if len(distinct_values(evs, "ip")) >= p["monitor_ip_churn_min"]:
             signals.append("ip_churn")
         if (min_gap is not None and min_gap <= p["monitor_rapid_gap_seconds"]
                 and len(evs) >= p["monitor_rapid_min_events"]):
@@ -86,7 +86,7 @@ def account_monitor(uid: str, window_seconds: int = 300):
             anomalous.append({
                 "window_start_ts": t0 + idx * window_seconds,
                 "event_count": len(evs),
-                "distinct_ip": len({e["ip"] for e in evs}),
+                "distinct_ip": len(distinct_values(evs, "ip")),
                 "min_gap_seconds": min_gap,
                 "types": sorted({e["type"] for e in evs}),
                 "signals": signals,
@@ -94,8 +94,8 @@ def account_monitor(uid: str, window_seconds: int = 300):
 
     # 2) 设备共用(跨账号关联,团伙特征)
     shared_devices = []
-    for dev in sorted({e["device_id"] for e in mine}):
-        users = sorted({e["uid"] for e in events if e["device_id"] == dev})
+    for dev in sorted(distinct_values(mine, "device_id")):
+        users = sorted({e["uid"] for e in events if e.get("device_id") == dev})
         if len(users) >= p["shared_device_min_accounts"]:
             signal_types.add("shared_device")
             shared_devices.append({"device_id": dev, "account_count": len(users), "accounts": users})
@@ -106,8 +106,9 @@ def account_monitor(uid: str, window_seconds: int = 300):
     prior = [e for e in mine if e["ts"] < recent_start]
     recent = [e for e in mine if e["ts"] >= recent_start]
     if len(prior) >= p["self_min_history_events"] and recent:
-        new_devs = sorted({e["device_id"] for e in recent} - {e["device_id"] for e in prior})
-        if new_devs:
+        known_devs = distinct_values(prior, "device_id")
+        new_devs = sorted(distinct_values(recent, "device_id") - known_devs)
+        if known_devs and new_devs:
             signal_types.add("self_new_device")
             self_signals.append("近 %d 小时出现历史未见设备: %s" % (
                 p["self_recent_window_seconds"] // 3600, ", ".join(new_devs)))
@@ -127,7 +128,7 @@ def account_monitor(uid: str, window_seconds: int = 300):
 
     # 2.8) 设备指纹:模拟器 / root / hook —— 设备层的"出生缺陷",指纹 SDK 采集
     risky_devices = []
-    for dev in sorted({e["device_id"] for e in mine}):
+    for dev in sorted(distinct_values(mine, "device_id")):
         flags = device_risk_flags(dev)
         if flags:
             signal_types.add("risky_device")
@@ -138,8 +139,8 @@ def account_monitor(uid: str, window_seconds: int = 300):
     blacklist_signals = []
     whitelist_notes = []
     dims = [("uid", uid)]
-    dims += [("ip", ip) for ip in sorted({e["ip"] for e in mine})]
-    dims += [("device_id", d) for d in sorted({e["device_id"] for e in mine})]
+    dims += [("ip", ip) for ip in sorted(distinct_values(mine, "ip"))]
+    dims += [("device_id", d) for d in sorted(distinct_values(mine, "device_id"))]
     for dim, val in dims:
         for rec in blacklist_query(dim, val)["records"]:
             if rec.get("expired"):

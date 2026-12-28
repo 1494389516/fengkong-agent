@@ -48,6 +48,8 @@ def geo_jumps(events_sorted: List[Dict], speed_limit_kmh: float) -> List[Dict]:
     jumps = []
     prev: Optional[tuple] = None
     for e in events_sorted:
+        if not e.get("ip"):
+            continue
         info = ip_info(e["ip"])
         if info.get("lat") is None:
             continue  # 未知段/秒拨段坐标不可信,跳过

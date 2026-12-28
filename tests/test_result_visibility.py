@@ -423,6 +423,33 @@ class ResultVisibilityTests(unittest.TestCase):
                                  ({"uid": "u_8", "type": "login", "ts": 100, "ip": "", "device_id": ""}, True)):
                 self.assertEqual(ask_state._is_recorded(event), known, event)
 
+    def test_login_without_ip_or_device_replays_after_device_lookup(self):
+        from agent import tools
+        from agent.tools import ask_state
+        from agent.tools.capability import request_scope
+        from agent.tools.datasource import load_events
+        self.use_temp_data()
+        tools.ensure_loaded()
+        self.addCleanup(ask_state.end_ask)
+        events = load_events()
+        for missing in (("ip",), ("device_id",), ("ip", "device_id")):
+            for blank in (False, True):
+                login = {"uid": "u_1001", "type": "login", "ts": 1784200000, "ip": "112.96.100.23", "device_id": "dev_iphone_a1"}
+                for key in missing:
+                    login[key] = None
+                    if not blank:
+                        del login[key]
+                ask_state.begin_ask()
+                with self.subTest(login=login), request_scope(None, "u_1001 刚下了一笔大单怎么判？另外回放它最近一次登录"):
+                    path = Path(os.environ["FK_DATA_DIR"]) / "events_sample.json"
+                    path.write_text(json.dumps(events + [login]), encoding="utf-8")
+                    tools.dispatch("device_intel", {"device_id": "dev_iphone_a1"})
+                    latest = next(e for e in tools.dispatch("account_profile", {"uid": "u_1001"})["latest_events"]
+                                  if e["type"] == "login")
+                    self.assertEqual(latest, {k: v for k, v in login.items() if v and k != "uid"})
+                    event = dict({"ip": "", "device_id": ""}, uid="u_1001", **latest)
+                    self.assertIn("action", tools.dispatch("rule_eval", {"event": event}))
+
     def test_profile_stays_available_for_replay_after_device_lookup(self):
         from agent import tools
         from agent.tools import ask_state
