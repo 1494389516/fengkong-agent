@@ -20,6 +20,7 @@ COMPLETION = {"id": "a", "object": "chat.completion", "created": 1, "model": "m"
 class ModelCallTests(unittest.TestCase):
     def setUp(self):
         self.replies, self.requests, self.notices = [], 0, []
+        self.disconnected = threading.Event()
         case = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -27,16 +28,23 @@ class ModelCallTests(unittest.TestCase):
                 self.rfile.read(int(self.headers["Content-Length"]))
                 case.requests += 1
                 status, headers = case.replies.pop(0)
-                self.send_response(200 if status == "keepalive" else status)
+                self.send_response(status if isinstance(status, int) else 200)
                 self.send_header("Content-Type", "application/json")
                 for item in headers.items():
                     self.send_header(*item)
+                if status == "cut":
+                    self.send_header("Content-Length", "999")
                 self.end_headers()
+                if status == "stall":
+                    time.sleep(1)
                 with contextlib.suppress(OSError):
                     if status == "keepalive":
                         for _ in range(40):
-                            self.wfile.write(b"\n")
-                            self.wfile.flush()
+                            try:
+                                self.wfile.write(b"\n")
+                            except OSError:
+                                case.disconnected.set()
+                                raise
                             time.sleep(0.05)
                     self.wfile.write(json.dumps(COMPLETION).encode())
 
@@ -90,6 +98,16 @@ class ModelCallTests(unittest.TestCase):
             self.call("keepalive", max_wait=0.4)
         self.assertLess(time.monotonic() - started, 1.5)
         self.assertIn("超时", llm.explain_model_error(caught.exception))
+        time.sleep(0.3)
+        self.assertTrue(self.disconnected.is_set())
+        self.assertFalse([t for t in threading.enumerate() if t.name == "model-call"])
+
+    def test_connection_lost_or_stalled_mid_body_is_retried(self):
+        for broken, words in (("cut", "连不上"), ("stall", "超时")):
+            with self.subTest(broken=broken):
+                self.notices.clear()
+                self.assertEqual(self.call(broken, 200, timeout=0.5).choices[0].message.content, "ok")
+                self.assertIn(words, self.notices[0])
 
     def test_total_wait_allows_one_full_request(self):
         self.assertEqual(llm.max_total_wait({}), 120)
