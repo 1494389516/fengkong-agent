@@ -152,11 +152,13 @@ def _local_identifiers():
 
 def _tokenizer(body, identifiers):
     used = set(_TOKEN_RE.findall(json.dumps([body["messages"], body["trimmed"]], ensure_ascii=False)))
-    known = Tokenizer(salt=body["salt"])
+    # 同一个值从工具字段和用户原话进来时前缀可能不同(UUID 形态的账号),两种都要算。
+    by_field, by_text = Tokenizer(salt=body["salt"]), Tokenizer(salt=body["salt"])
     for prefix, value in sorted(identifiers):
-        known._token(prefix, value)
+        by_field._token(prefix, value)
+        by_text.tokenize(value)
     tokenizer = Tokenizer(salt=body["salt"])
-    tokenizer._rev = {token: value for token, value in known._rev.items() if token in used}
+    tokenizer._rev = {token: value for token, value in {**by_text._rev, **by_field._rev}.items() if token in used}
     tokenizer._fwd = {value: token for token, value in tokenizer._rev.items()}
     return tokenizer
 

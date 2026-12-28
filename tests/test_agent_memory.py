@@ -275,6 +275,20 @@ class SavedSessionTests(unittest.TestCase):
         other.ask("再看 u_99999", scope=self.scope)
         self.assertEqual(other._tok.detokenize(token), "u_99999")
 
+    def test_uuid_shaped_account_is_restored(self):
+        uid = "3f2b8c1e-5d4a-4b6f-9e7d-1a2b3c4d5e6f"
+        path = self.data / "accounts.json"
+        accounts = json.loads(path.read_text(encoding="utf-8"))
+        accounts[uid] = dict(accounts["u_1001"], uid=uid)
+        path.write_text(json.dumps(accounts), encoding="utf-8")
+        agent = Agent()
+        agent.ask("看看 " + uid, scope=self.scope)
+        session = sessions.SavedSession.new(agent)
+        session.save(agent, self.scope)
+        other = Agent()
+        sessions.resume(other, self.scope, session.id)
+        self.assertEqual(other._tok.detokenize(agent._tok._fwd[uid]), uid)
+
     def test_only_the_same_owner_with_enough_permission_can_resume(self):
         _, session = self.saved()
         stranger = self.make_scope("someone-else")
