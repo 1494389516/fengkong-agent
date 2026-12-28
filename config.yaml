@@ -34,5 +34,6 @@ api_key: ""
 #     tools:
 #       ip_reputation:
 #         description: 查询 IP 的外部信誉分和类别
-#         send_identifiers: {ip: ip}       # 允许把真实 IP 发给它
+#         fingerprint: <64 位十六进制>      # 从 python -m agent.mcp_tools 的输出复制
+#         send_identifiers: {ip: ip}       # 允许把真实 IP 发给它,每次发送前会问你
 #         readable: [score, category]      # 模型能看到的返回字段
