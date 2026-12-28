@@ -24,6 +24,7 @@ _LIST_READS: ContextVar[frozenset] = ContextVar("fk_list_reads", default=frozens
 _REPLAYS: ContextVar[tuple] = ContextVar("fk_replays", default=())
 _LIST_SEEN: ContextVar[frozenset] = ContextVar("fk_list_seen", default=frozenset())
 _INACTIVE_WHITE: ContextVar[frozenset] = ContextVar("fk_inactive_white", default=frozenset())
+_EXTERNAL_SEEN: ContextVar[bool] = ContextVar("fk_external_seen", default=False)
 LIST_READ_HINT = "本轮已查该对象的名单状态,沿用前次结果,不要重复查询。"
 ORDER_HINT = "新订单缺金额,请追问本单金额和事件时间。禁止代填历史金额或用账号历史判定推断本单处置。"
 REPLAY_HINT = "事件记录里没有这条事件,未回放。先查 account_profile.latest_events,照抄其中的 ts、device_id、ip(记录里没有的填空字符串);查不到事件就说明缺记录,禁止编造时间。"
@@ -44,6 +45,7 @@ def begin_ask() -> None:
     _INACTIVE_WHITE.set(frozenset())
     _MEMBERS.set(frozenset())
     _HINT_DONE.set(False)
+    _EXTERNAL_SEEN.set(False)
 
 
 def end_ask() -> None:
@@ -54,6 +56,7 @@ def end_ask() -> None:
     _INACTIVE_WHITE.set(frozenset())
     _MEMBERS.set(frozenset())
     _HINT_DONE.set(False)
+    _EXTERNAL_SEEN.set(False)
 
 
 def in_ask() -> bool:
@@ -142,10 +145,22 @@ def _replays_other_event() -> bool:
     return needs_order_details() and _asks_other_event(get_user_text())
 
 
+def note_external_result() -> None:
+    if _IN_ASK.get():
+        _EXTERNAL_SEEN.set(True)
+
+
+def external_seen() -> bool:
+    """本轮读过外部 MCP 结果。提案须等用户看过回答后另行要求,不能由外部内容直接促成。"""
+    return bool(_EXTERNAL_SEEN.get())
+
+
 def hides_proposals() -> bool:
     """用户没点名写入时不把提案工具发给模型;dispatch 仍按同一条件拒绝。"""
     if not in_ask():
         return False
+    if external_seen():
+        return True
     from .capability import get_user_text, proposal_allowed
     return not proposal_allowed(get_user_text())
 

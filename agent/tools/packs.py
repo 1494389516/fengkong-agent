@@ -103,7 +103,8 @@ def tool_names(pack: Optional[str] = None) -> Set[str]:
     registered = set(_REGISTRY)
     if spec is None:
         return registered
-    return set(spec) & registered
+    from ..mcp_tools import is_external
+    return set(spec) & registered | {name for name in registered if is_external(name)}
 
 
 def allows(name: str, pack: Optional[str] = None) -> bool:

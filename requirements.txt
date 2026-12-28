@@ -8,3 +8,4 @@ cryptography>=43,<47
 
 jsonschema>=4.22
 psycopg[binary]>=3.2,<4
+mcp>=2.3,<3

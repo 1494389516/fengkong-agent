@@ -18,6 +18,7 @@ from .tools import capability
 from .tools.datasource import append_jsonl, agent_audit_dir, file_lock
 
 POLICY_VERSION = "agent-governance-v2"
+EXTERNAL_PROPOSAL_DENIED = "propose blocked: 本轮用过外部服务的结果,不能直接提交提案;给出结论并写明尚未提交,由用户另发消息要求"
 UNTRUSTED = frozenset({"external", "user_provided", "llm_derived"})
 PRODUCTION_LEVELS = frozenset({"execute"})
 SOURCE_TRUST = {
@@ -183,6 +184,10 @@ def decide(tool_name: str, arguments: Dict[str, Any], is_registered: bool) -> Po
             "untrusted_evidence_cannot_drive_execute",
             "trajectory.untrusted_to_side_effect",
         )
+    if level == "propose":
+        from .tools.ask_state import external_seen
+        if external_seen():
+            return PolicyDecision("deny", EXTERNAL_PROPOSAL_DENIED, "ask.external_to_proposal")
     return PolicyDecision("allow", "policy_allow", "default_allow")
 
 
@@ -202,7 +207,8 @@ def record_result(tool_name: str, arguments: Dict[str, Any], result: Any) -> Non
         state = _trajectory.get()
     state = copy.deepcopy(state)
     _trajectory.set(state)
-    trust = SOURCE_TRUST.get(tool_name)
+    from .mcp_tools import is_external
+    trust = "external" if is_external(tool_name) else SOURCE_TRUST.get(tool_name)
     if trust and trust not in state["trust"]:
         state["trust"].append(trust)
     state["tools"].append(tool_name)
