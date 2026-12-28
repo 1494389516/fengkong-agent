@@ -19,17 +19,36 @@ fn deadline(timeout: f64) -> PyResult<Instant> {
         .ok_or_else(|| PyValueError::new_err("invalid timeout"))
 }
 
+struct Waiter {
+    id: u64,
+    ready: Arc<Condvar>,
+    since: Instant,
+}
+
 /// Queue of waiters; the front entry owns the turn.
 #[derive(Default)]
 struct Queue {
     next_id: u64,
-    waiters: VecDeque<(u64, Arc<Condvar>)>,
+    waiters: VecDeque<Waiter>,
+    acquired: u64,
+    timeouts: u64,
+    wait_total: Duration,
+    wait_max: Duration,
+}
+
+impl Queue {
+    fn record_wait(&mut self, since: Instant) {
+        let waited = since.elapsed();
+        self.wait_total += waited;
+        self.wait_max = self.wait_max.max(waited);
+    }
 }
 
 type SharedQueue = Arc<Mutex<Queue>>;
 
 fn acquire(queue: &SharedQueue, deadline: Instant, next: bool) -> Option<u64> {
     let ready = Arc::new(Condvar::new());
+    let since = Instant::now();
     let mut state = lock(queue);
     let id = state.next_id;
     state.next_id += 1;
@@ -38,11 +57,18 @@ fn acquire(queue: &SharedQueue, deadline: Instant, next: bool) -> Option<u64> {
     } else {
         state.waiters.len()
     };
-    state.waiters.insert(position, (id, ready.clone()));
-    while state.waiters.front().map(|w| w.0) != Some(id) {
+    let waiter = Waiter {
+        id,
+        ready: ready.clone(),
+        since,
+    };
+    state.waiters.insert(position, waiter);
+    while state.waiters.front().map(|w| w.id) != Some(id) {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            state.waiters.retain(|w| w.0 != id);
+            state.waiters.retain(|w| w.id != id);
+            state.timeouts += 1;
+            state.record_wait(since);
             return None;
         }
         state = ready
@@ -50,14 +76,16 @@ fn acquire(queue: &SharedQueue, deadline: Instant, next: bool) -> Option<u64> {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .0;
     }
+    state.acquired += 1;
+    state.record_wait(since);
     Some(id)
 }
 
 fn release(queue: &SharedQueue) {
     let mut state = lock(queue);
     state.waiters.pop_front();
-    if let Some((_, ready)) = state.waiters.front() {
-        ready.notify_one();
+    if let Some(waiter) = state.waiters.front() {
+        waiter.ready.notify_one();
     }
 }
 
@@ -111,6 +139,25 @@ impl FairQueue {
     fn depth(&self, key: &str) -> usize {
         let queue = lock(&self.queues).get(key).cloned();
         queue.map_or(0, |q| lock(&q).waiters.len())
+    }
+
+    /// Returns (waiting, oldest_wait, acquired, timeouts, wait_total, wait_max), times in seconds.
+    /// Current values exclude the owner; totals cover every finished wait, including timeouts.
+    fn stats(&self, key: &str) -> (usize, f64, u64, u64, f64, f64) {
+        let Some(queue) = lock(&self.queues).get(key).cloned() else {
+            return Default::default();
+        };
+        let state = lock(&queue);
+        let waiting = state.waiters.iter().skip(1);
+        let oldest = waiting.map(|w| w.since.elapsed()).max().unwrap_or_default();
+        (
+            state.waiters.len().saturating_sub(1),
+            oldest.as_secs_f64(),
+            state.acquired,
+            state.timeouts,
+            state.wait_total.as_secs_f64(),
+            state.wait_max.as_secs_f64(),
+        )
     }
 }
 

@@ -17,8 +17,22 @@ _queue = fk_concurrency.FairQueue() if fk_concurrency else None
 _exports = fk_concurrency.Coalescer() if fk_concurrency else None
 
 
+class WriteBusy(sqlite3.OperationalError):
+    """The write lock was not obtained in time; nothing was written, so retrying is safe."""
+
+
 def enabled():
     return _queue is not None
+
+
+def stats(key):
+    """In-process queue state for one database; totals count from process start."""
+    if _queue is None:
+        return {"enabled": False}
+    waiting, oldest, acquired, timeouts, total, longest = _queue.stats(key)
+    return {"enabled": True, "waiting": waiting, "oldest_wait_ms": round(oldest * 1000, 1),
+            "acquired": acquired, "timeouts": timeouts,
+            "wait_ms_total": round(total * 1000, 1), "wait_ms_max": round(longest * 1000, 1)}
 
 
 class QueuedConnection(sqlite3.Connection):
@@ -31,9 +45,13 @@ class QueuedConnection(sqlite3.Connection):
             try:
                 self._turn = _queue.acquire(self.queue_key, WAIT_SECONDS, next_turn)
             except TimeoutError as exc:
-                raise sqlite3.OperationalError("database is locked") from exc
+                raise WriteBusy("write queue timeout") from exc
         try:
             self.execute("BEGIN IMMEDIATE")
+        except sqlite3.OperationalError as exc:
+            if str(exc) == "database is locked":
+                raise WriteBusy("database is locked by another writer") from exc
+            raise
         finally:
             self._release()
 

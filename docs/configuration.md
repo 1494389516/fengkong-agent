@@ -44,9 +44,13 @@ FK_PRIVACY=0 python3 main.py
 - `POST /decide`：执行风险判定，事件必须含唯一 `event_id`；
 - `GET /health`：存活探针。非 scoped 模式下 readiness 返回 not_checked，完整就绪检查使用 production_readiness_check 工具；
 - `GET /ready`：就绪探针。逐个租户检查凭证是否过期、在线库能否连接且可写、策略包能否验签，任一失败返回 503。只有部分租户的凭证过期时仍返回 200，`credentials` 显示 `partly_expired`。策略包损坏但能用上一个有效版本时仍返回 200，`runtime_bundle` 显示 `last_known_good`。结果缓存 2 秒，失败原因只写服务日志；
+- `GET /queue`：SQLite 写入排队状态。`waiting` 是正在等的请求数（不含正在写的），`oldest_wait_ms` 是其中等得最久的时长；`acquired`、`timeouts`、`wait_ms_total`、`wait_ms_max` 从进程启动开始累计，等待时长包含超时的请求。只统计本进程；未安装 Rust 扩展或使用 PostgreSQL 时返回 `{"enabled": false}`；
 - `GET /brief`：获取值班摘要。
 
-`/brief` 与 `/decide` 须带 `Authorization: Bearer $FK_SERVE_TOKEN`；
+使用 SQLite 时，POST 接口等写锁超时返回 503 和 `Retry-After` 响应头，响应体含 `"error": "busy"`、`"retry_after_seconds": 5` 和重试说明 `detail`。本次没有写入，用同一个 `event_id`（设备报告用同一个 `report_id`）重试即可。其他进程占住写锁也会返回 503，但不计入 `timeouts`，原因见服务日志。
+
+`/brief`、`/queue` 与 `/decide` 须带 `Authorization: Bearer $FK_SERVE_TOKEN`；使用租户凭证时，
+`/queue` 需要 `queue.read` 权限，只返回该租户自己的数据；
 `/health` 和 `/ready` 保持匿名。网关注入 `X-Operator` 时须同时
 按 `timestamp\noperator\nmethod\npath` 用 `FK_OPERATOR_HMAC_SECRET` 生成
 SHA-256 HMAC 签名。

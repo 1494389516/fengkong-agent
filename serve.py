@@ -41,6 +41,7 @@ EVENT_MAX_AGE_SECONDS = 300.0
 EVENT_MAX_FUTURE_SECONDS = 30.0
 EVENT_TYPES = {"login", "coupon_claim", "order"}
 MAX_CONCURRENCY = 64
+BUSY_RETRY_SECONDS = 5
 DRAIN_SECONDS = 8.0  # docker stop 默认 10 秒后强杀
 logger = logging.getLogger("serve")
 
@@ -324,13 +325,22 @@ class Handler(BaseHTTPRequestHandler):
             timeout = REQUEST_TIMEOUT
         self.connection.settimeout(max(0.1, timeout))
 
-    def _json(self, code: int, obj: dict) -> None:
+    def _json(self, code: int, obj: dict, headers=None) -> None:
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(body)
+
+    def _busy(self, req_path: str, exc: Exception) -> None:
+        """排队或抢锁超时:本次没有写入,调用方可用同一请求重试。"""
+        logger.warning("写入繁忙,返回 503: POST %s: %s", req_path, exc)
+        self._json(503, {"error": "busy", "retry_after_seconds": BUSY_RETRY_SECONDS,
+                         "detail": "resend the identical request with the same event_id"},
+                   {"Retry-After": str(BUSY_RETRY_SECONDS)})
 
     def log_message(self, fmt, *args):  # 访问日志走 stderr 会刷屏,静默
         pass
@@ -415,8 +425,22 @@ class Handler(BaseHTTPRequestHandler):
                     self._json(403, {"error": "forbidden"})
                 return
             self._json(200, daily_brief())
+        elif req_path == "/queue":
+            if not self._require_auth():
+                return
+            from agent.tools.online_store import write_queue_stats
+            if self.auth_context is None:
+                self._json(200, write_queue_stats())
+                return
+            from agent.tenancy import data_context
+            try:
+                self.auth_context.require("queue.read")
+                with data_context(self.auth_context):
+                    self._json(200, write_queue_stats())
+            except PermissionError:
+                self._json(403, {"error": "forbidden"})
         else:
-            self._json(404, {"error": "unknown path,可用: GET /health /ready /brief /cases /evidence/{id}, POST /decide /decisions /reports /attestation/challenge /attestation/enroll"})
+            self._json(404, {"error": "unknown path,可用: GET /health /ready /queue /brief /cases /evidence/{id}, POST /decide /decisions /reports /attestation/challenge /attestation/enroll"})
 
     def do_POST(self):
         req_path = urlsplit(self.path).path
@@ -485,15 +509,20 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, _decide(event, operator=operator,
                                     received_at=received_at, source_kind=source_kind))
         except Exception as exc:
+            from agent.storage.write_queue import WriteBusy
             from agent.tools.idemp_store import IdempotencyConflict
             if isinstance(exc, IdempotencyConflict):
                 self._json(409, {"error": str(exc)})
+                return
+            if isinstance(exc, WriteBusy):
+                self._busy(req_path, exc)
                 return
             logger.exception("Unhandled error on POST %s", req_path)
             self._json(500, {"error": "internal_error"})
 
     def _scoped_post(self, event, raw, req_path=None):
         req_path = req_path or urlsplit(self.path).path
+        from agent.storage.write_queue import WriteBusy
         from agent.tenancy import data_context
         from agent.tools.idemp_store import IdempotencyConflict
         ctx = self.auth_context
@@ -533,6 +562,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json(403, {"error": "forbidden"})
         except IdempotencyConflict as exc:
             self._json(409, {"error": str(exc)})
+        except WriteBusy as exc:
+            self._busy(req_path, exc)
         except ValueError as exc:
             self._json(400, {"error": "invalid_request", "detail": str(exc)})
         except Exception:
@@ -560,7 +591,7 @@ def main() -> None:
     if not write_queue.enabled() and not postgres():
         print("未安装 Rust 并发扩展(native/),并发写入不排队,高并发时延迟会明显升高")
     srv = BoundedThreadingHTTPServer((args.host, args.port), Handler, max_concurrency=max_conc)
-    print("决策服务就绪 http://%s:%d  (POST /decide /decisions /reports /attestation/*, GET /health /ready /brief /cases /evidence/{id})" % (args.host, args.port))
+    print("决策服务就绪 http://%s:%d  (POST /decide /decisions /reports /attestation/*, GET /health /ready /queue /brief /cases /evidence/{id})" % (args.host, args.port))
     # shutdown() 要等 serve_forever 退出,不能在它所在的主线程里直接调用。
     signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=srv.shutdown, daemon=True).start())
     srv.serve_forever()
