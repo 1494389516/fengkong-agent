@@ -92,7 +92,7 @@ Agent 的 token 预算可在 `config.yaml` 调整，按 `reset()` 划分案例�
 ```yaml
 mcp_servers:
   threat_intel:
-    url: https://mcp.example.com/mcp     # 公网地址必须用 https
+    url: https://mcp.example.com/mcp     # 公网地址必须用 https；内网 http 不加密，带令牌时建议也用 https
     token_env: THREAT_INTEL_TOKEN        # 可选，从这个环境变量读 Bearer 令牌
   tickets:
     command: python                      # 本地命令行方式
