@@ -30,7 +30,8 @@ contracts do not change.
    step for every tenant/app namespace using the corresponding registry/dataset.
    Rerun it on existing installations to add new indexes, such as `outbox_pending`,
    `investigation_tasks_status` and `events_device_account`; index creation blocks writes to that table
-   until it finishes.
+   until it finishes. Rerunning also applies new grants, such as the runtime
+   role's read access to `cases` and `investigation_tasks` for `GET /cases`.
 5. For a fresh installation, start the application services. For an existing
    installation, first complete the import below.
 

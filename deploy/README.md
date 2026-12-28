@@ -1,5 +1,7 @@
 # Isolated release and runtime deployment
 
+Outage handling: see [RUNBOOK.md](RUNBOOK.md).
+
 # PostgreSQL production backend
 
 The production Compose stack now requires separately provisioned PostgreSQL

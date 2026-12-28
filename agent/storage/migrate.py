@@ -18,7 +18,8 @@ PROFILES = {
         'enrollment_evidence':'SELECT,INSERT', 'enrolled_attestation_keys':'SELECT,INSERT',
         'integration_events':'SELECT,INSERT'}},
     'runtime': {'online': {'*':'SELECT', 'decisions':'INSERT', 'events':'INSERT', 'outbox':'INSERT,UPDATE'},
-                'features': {'*':'SELECT'}, 'graph':{'*':'SELECT'}, 'knowledge':{'*':'SELECT'}},
+                'features': {'*':'SELECT'}, 'graph':{'*':'SELECT'}, 'knowledge':{'*':'SELECT'},
+                'agent':{'cases':'SELECT', 'investigation_tasks':'SELECT'}},  # GET /cases
     'projector': {'online':{'*':'SELECT'}, 'knowledge':{'*':'SELECT'},
         'agent':{'*':'SELECT', 'cases':'INSERT,UPDATE', 'case_revisions':'INSERT',
                  'investigation_tasks':'INSERT', 'investigation_seen':'INSERT'}},

@@ -8,6 +8,7 @@ x-common: &common
   cap_drop: [ALL]
   security_opt: [no-new-privileges:true]
   tmpfs: [/tmp]
+  init: true
 services:
   postgres:
     image: postgres:16
@@ -45,8 +46,15 @@ services:
       - ./state/agent-state:/agent-state:ro
   collector:
     <<: *common
+    restart: unless-stopped
     command: [python, serve.py, --host, "0.0.0.0", --port, "8081"]
     ports: ["127.0.0.1:8081:8081"]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8081/ready', timeout=12)"]
+      interval: 15s
+      timeout: 15s
+      retries: 3
+      start_period: 20s
     environment:
       FK_STORAGE_BACKEND: postgres
       FK_DATABASE_URL_FILE: /run/secrets/database-url
@@ -67,6 +75,7 @@ services:
       - ./config/apple-app-attest-root.pem:/trust/apple-app-attest-root.pem:ro
   graph-worker:
     <<: *common
+    restart: unless-stopped
     command: [python, -m, agent.graph_worker, --interval, "1", --limit, "100"]
     environment:
       FK_STORAGE_BACKEND: postgres
@@ -86,8 +95,15 @@ services:
 
   runtime:
     <<: *common
+    restart: unless-stopped
     command: [python, serve.py, --host, "0.0.0.0", --port, "8080"]
     ports: ["127.0.0.1:8080:8080"]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/ready', timeout=12)"]
+      interval: 15s
+      timeout: 15s
+      retries: 3
+      start_period: 20s
     environment:
       FK_STORAGE_BACKEND: postgres
       FK_GRAPH_REFRESH_POLICY: ${FK_GRAPH_REFRESH_POLICY:-strict}
@@ -111,6 +127,7 @@ services:
       - ./state/bundles:/release:ro
   case-projector:
     <<: *common
+    restart: unless-stopped
     command: [python, -m, agent.case_worker, --interval, "1", --limit, "100"]
     environment:
       FK_STORAGE_BACKEND: postgres
