@@ -12,6 +12,14 @@ FILES = {'online': 'online.sqlite3', 'agent': 'investigations.sqlite3',
          'graph': 'graph.sqlite3', 'features': 'features.sqlite3', 'knowledge': 'risk_knowledge.sqlite3'}
 IMMUTABLE = {'online': ('evidence', 'report_receipts'),
              'agent': ('case_revisions', 'case_reviews', 'case_arbitrations')}
+
+
+def _sqlite_identifier(name):
+    if not isinstance(name, str) or not name:
+        raise ValueError('SQLite identifier must be a non-empty string')
+    return '"' + name.replace('"', '""') + '"'
+
+
 PROFILES = {
     'collector': {'online': {'report_receipts':'SELECT,INSERT', 'evidence':'SELECT,INSERT',
         'attestation_counters':'SELECT,INSERT,UPDATE', 'attestation_challenges':'SELECT,INSERT,UPDATE',
@@ -108,11 +116,12 @@ def import_sqlite(db, prefix, *, writers_stopped):
                 raise ValueError('unsupported legacy tables; migrate old investigations first: '+kind)
             manifest[kind]={}
             for table in tables:
-                columns=[r[1] for r in source.execute('PRAGMA table_info("'+table+'")')]
-                if 'lease_until' in columns and source.execute('SELECT 1 FROM "'+table+'" WHERE lease_until>? LIMIT 1',(time.time(),)).fetchone():
+                quoted_table=_sqlite_identifier(table)
+                columns=[r[1] for r in source.execute('PRAGMA table_info('+quoted_table+')')]
+                if 'lease_until' in columns and source.execute('SELECT 1 FROM '+quoted_table+' WHERE lease_until>? LIMIT 1',(time.time(),)).fetchone():
                     raise ValueError('live source leases must expire before import')
                 digest=hashlib.sha256();count=0
-                for row in source.execute('SELECT * FROM "'+table+'" ORDER BY rowid'):
+                for row in source.execute('SELECT * FROM '+quoted_table+' ORDER BY rowid'):
                     raw=json.dumps(row,ensure_ascii=False,allow_nan=False,default=lambda b:{'bytes':bytes(b).hex()})
                     digest.update((raw+'\n').encode());count+=1
                 manifest[kind][table]={'count':count,'sha256':digest.hexdigest(),'columns':columns}
@@ -139,7 +148,7 @@ def import_sqlite(db, prefix, *, writers_stopped):
                 names=(['insertion_order'] if ordered else [])+columns
                 query=sql.SQL('INSERT INTO {} ({}) VALUES ({})').format(target,
                     sql.SQL(',').join(map(sql.Identifier,names)),sql.SQL(',').join(sql.Placeholder()*len(names)))
-                for row in source.execute('SELECT '+('rowid,' if ordered else '')+'* FROM "'+table+'" ORDER BY rowid'):
+                for row in source.execute('SELECT '+('rowid,' if ordered else '')+'* FROM '+_sqlite_identifier(table)+' ORDER BY rowid'):
                     db.execute(query,row)
                 if ordered:
                     qualified=schema(kind,prefix)+'.'+table

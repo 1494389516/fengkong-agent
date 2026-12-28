@@ -229,6 +229,8 @@ def json_text(db, column, key):
 
 
 def order_column(db, alias=''):
+    if alias and not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', alias):
+        raise ValueError('invalid SQL identifier alias')
     return (alias + '.' if alias else '') + ('insertion_order' if postgres(db) else 'rowid')
 
 
