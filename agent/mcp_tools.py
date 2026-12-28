@@ -185,7 +185,7 @@ async def _list_tools(client):
 
 
 _SCALARS = {"string", "integer", "number", "boolean"}
-_LIMITS = ("minimum", "maximum")  # strict 模式不支持长度和个数限制,由服务端自己校验
+_LIMITS = ("minimum", "maximum", "minLength", "maxLength", "minItems", "maxItems")
 
 
 def _clean_schema(schema, depth=0):

@@ -183,6 +183,8 @@ class McpToolsTest(unittest.TestCase):
         items = {"type": "object", "properties": {"ip": {"type": "string", "minLength": 1}}}
         schema = mcp_tools._clean_schema({"type": "object", "properties": {
             "items": {"type": "array", "items": items, "maxItems": 5}}})
+        kept = schema["properties"]["items"]
+        self.assertEqual((kept["maxItems"], kept["items"]["properties"]["ip"]["minLength"]), (5, 1))
         self.assertEqual(tools._apply_strict_schema(schema)["properties"]["items"], {"type": "array", "items": {
             "type": "object", "properties": {"ip": {"type": "string"}}, "required": ["ip"], "additionalProperties": False}})
 
