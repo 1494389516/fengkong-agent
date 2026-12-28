@@ -26,7 +26,7 @@ _LIST_SEEN: ContextVar[frozenset] = ContextVar("fk_list_seen", default=frozenset
 _INACTIVE_WHITE: ContextVar[frozenset] = ContextVar("fk_inactive_white", default=frozenset())
 LIST_READ_HINT = "本轮已查该对象的名单状态,沿用前次结果,不要重复查询。"
 ORDER_HINT = "新订单缺金额,请追问本单金额和事件时间。禁止代填历史金额或用账号历史判定推断本单处置。"
-REPLAY_HINT = "事件记录里没有这条事件,未回放。先查 account_profile.latest_events,照抄其中的 ts、device_id、ip;没有就说明缺记录,禁止编造时间。"
+REPLAY_HINT = "事件记录里没有这条事件,未回放。先查 account_profile.latest_events,照抄其中的 ts、device_id、ip(记录里没有的填空字符串);查不到事件就说明缺记录,禁止编造时间。"
 NOT_SUBMITTED_HINT = "用户没有明确要求提交提案,本轮不能提交。先取证,只给建议并写明「尚未提交」;要提交须用户明确说提交什么提案。"
 WHITELIST_HINT = (
     "白名单须在事件时有效、范围匹配且无黑白冲突,命中只降一档:reject→review、review→pass。"
@@ -72,7 +72,7 @@ def profile_short_circuit(uid: str) -> Optional[Dict[str, Any]]:
     """本轮图谱/设备结果已含该 uid 判定时,档案是纯浪费。"""
     if not _IN_ASK.get() or not uid:
         return None
-    if uid not in _MEMBERS.get():
+    if uid not in _MEMBERS.get() or _replays_other_event():
         return None
     return {
         "uid": uid,
@@ -136,6 +136,12 @@ def needs_order_details():
     return investigation_state() is None and missing_order_amount(get_user_text())
 
 
+def _replays_other_event() -> bool:
+    """混问登录等事件的回放:事件时间只有账号档案里有。"""
+    from .capability import get_user_text
+    return needs_order_details() and _asks_other_event(get_user_text())
+
+
 def hides_proposals() -> bool:
     """用户没点名写入时不把提案工具发给模型;dispatch 仍按同一条件拒绝。"""
     if not in_ask():
@@ -146,8 +152,9 @@ def hides_proposals() -> bool:
 
 def _is_recorded(event) -> bool:
     from .datasource import load_events
-    keys = ("uid", "type", "ts", "device_id", "ip")
-    return any(all(e.get(k) == event.get(k) for k in keys) for e in load_events())
+    # strict 模式下 device_id、ip 必填,记录里没有时模型只能填空串。
+    return any(all(e.get(k) == event.get(k) for k in ("uid", "type", "ts"))
+               and all((e.get(k) or "") == (event.get(k) or "") for k in ("device_id", "ip")) for e in load_events())
 
 
 def limit_order_schema(params: Dict[str, Any]) -> Optional[Dict[str, Any]]:
